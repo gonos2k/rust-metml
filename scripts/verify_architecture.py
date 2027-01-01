@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""AxiomDL Architecture Contract Guard (Anti-AI-Slop Gate).
+"""rust-metml (AxiomDL) Architecture Contract Guard (Anti-AI-Slop Gate).
 
 Verifies:
-1. Strict acyclic layer dependency rules across all 8 crates.
+1. Strict acyclic layer dependency rules across all 10 crates.
 2. Zero external crates.io dependencies in the core workspace (pure Rust).
-3. `#![forbid(unsafe_code)]` present in every safe-layer crate.
-4. `unsafe` keywords confined strictly to `axiom-pal` and `axiom-hal/src/cpu/simd.rs`.
-5. PlantUML blueprints exist and match all workspace crates.
+3. `#![forbid(unsafe_code)]` present in every safe-layer crate (7 of 10).
+4. `unsafe` keywords confined strictly to whitelisted firewall files:
+   - `axiom-pal` (OS dlopen & aligned memory)
+   - `axiom-hal/src/cpu/simd.rs` (AVX-512F / AVX2+FMA intrinsics)
+   - `axiom-hal/src/accel.rs` (live C-ABI driver symbol invocation)
+   - `axiom-ffi/src/lib.rs` (extern "C" FFI pointer boundary)
+5. PlantUML blueprints exist and cover all workspace crates.
 """
 
 from __future__ import annotations
@@ -25,7 +29,9 @@ LAYER_RANK = {
     "axiom-ir": 4,
     "axiom-autograd": 5,
     "axiom-nn": 6,
-    "axiom-cli": 7,
+    "metml-weather": 7,
+    "axiom-ffi": 8,
+    "axiom-cli": 9,
 }
 
 FORBID_UNSAFE_CRATES = {
@@ -34,6 +40,7 @@ FORBID_UNSAFE_CRATES = {
     "axiom-ir",
     "axiom-autograd",
     "axiom-nn",
+    "metml-weather",
     "axiom-cli",
 }
 
@@ -41,6 +48,8 @@ ALLOWED_UNSAFE_PATHS = {
     "crates/axiom-pal/src/dlopen.rs",
     "crates/axiom-pal/src/memory.rs",
     "crates/axiom-hal/src/cpu/simd.rs",
+    "crates/axiom-hal/src/accel.rs",
+    "crates/axiom-ffi/src/lib.rs",
 }
 
 
@@ -65,7 +74,7 @@ def check_cargo_deps(errors: list[str]) -> None:
             dep = m.group(1)
             if dep not in LAYER_RANK:
                 errors.append(
-                    f"{crate}: forbidden external dependency '{dep}' (AxiomDL core must remain zero-dep)"
+                    f"{crate}: forbidden external dependency '{dep}' (core must remain zero-dep)"
                 )
             elif LAYER_RANK[dep] >= rank:
                 errors.append(
@@ -81,13 +90,14 @@ def check_unsafe_boundaries(errors: list[str]) -> None:
             continue
         text = lib_rs.read_text(encoding="utf-8")
         if "#![forbid(unsafe_code)]" not in text:
-            errors.append(f"{crate}: missing `#![forbid(unsafe_code)]` in {lib_rs.relative_to(ROOT)}")
+            errors.append(
+                f"{crate}: missing `#![forbid(unsafe_code)]` in {lib_rs.relative_to(ROOT)}"
+            )
 
     unsafe_re = re.compile(r"\bunsafe\b")
     for rs_file in sorted((ROOT / "crates").rglob("*.rs")):
         rel = rs_file.relative_to(ROOT).as_posix()
         text = rs_file.read_text(encoding="utf-8")
-        # Strip comments and #![forbid(unsafe_code)] attributes before checking
         cleaned_lines = []
         for line in text.splitlines():
             code = line.split("//", 1)[0]
@@ -96,7 +106,9 @@ def check_unsafe_boundaries(errors: list[str]) -> None:
             cleaned_lines.append(code)
         cleaned = "\n".join(cleaned_lines)
         if unsafe_re.search(cleaned) and rel not in ALLOWED_UNSAFE_PATHS:
-            errors.append(f"Unauthorized `unsafe` usage in {rel} (allowed only in {sorted(ALLOWED_UNSAFE_PATHS)})")
+            errors.append(
+                f"Unauthorized `unsafe` usage in {rel} (allowed only in {sorted(ALLOWED_UNSAFE_PATHS)})"
+            )
 
 
 def check_plantuml_blueprints(errors: list[str]) -> None:
@@ -117,12 +129,12 @@ def main() -> int:
     check_unsafe_boundaries(errors)
     check_plantuml_blueprints(errors)
     if errors:
-        print("AxiomDL Architecture Contract Guard FAILED:")
+        print("rust-metml Architecture Contract Guard FAILED:")
         for e in errors:
             print(f"  - {e}")
         return 1
     print(
-        f"AxiomDL Architecture Contract Guard PASSED "
+        f"rust-metml Architecture Contract Guard PASSED "
         f"({len(LAYER_RANK)} crates, {len(FORBID_UNSAFE_CRATES)} forbid(unsafe_code), "
         f"{len(ALLOWED_UNSAFE_PATHS)} isolated unsafe files)."
     )

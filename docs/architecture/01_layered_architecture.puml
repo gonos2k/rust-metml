@@ -1,16 +1,21 @@
 @startuml axiomdl_layers
 !theme plain
-title AxiomDL — Strict 5-Layer Zero-Bloat Architecture
+title rust-metml (AxiomDL v0.2) — Strict 6-Layer Pure-Rust DL + Meteorology AI Architecture
 
 skinparam componentStyle rectangle
 skinparam packageStyle folder
 
-package "Layer 5: Application & Benchmarks" {
-  [axiom-cli\n(LLM Demo, Benchmarks,\nHardware Probe, Inspector)] as CLI
+package "Layer 5: Applications, Benchmarks & Polyglot FFI" {
+  [axiom-cli\n(MetML Weather Forecast, BPE LLM,\nAVX-512/Quant Benchmarks)] as CLI
+  [axiom-ffi\n(Isolated C99 ABI cdylib + PanicFirewall\nfor C / Python ctypes / RUST-KIM Fortran)] as FFI
 }
 
-package "Layer 4: Differentiable Modeling & Post-Training (#![forbid(unsafe_code)])" {
-  [axiom-nn\n(Linear, QuantLinear, RoPE/YaRN,\nGQA FlashAttn, SwiGLU, PagedKV,\nRadixCache, AdamW, Muon, LoRA, GRPO)] as NN
+package "Layer 4.8: Meteorology & Differentiable Physics AI (#![forbid(unsafe_code)])" {
+  [metml-weather\n(Spherical Harmonics SHT, Cubed-Sphere <-> LatLon,\nSpherical Stencils, 0-ULP Area-RMSE/ACC,\nMass/Hydrostatic Physics Loss, SFNO Forecaster)] as MET
+}
+
+package "Layer 4: Differentiable Modeling & Local LLM (#![forbid(unsafe_code)])" {
+  [axiom-nn\n(BPE Tokenizer, QuantLinear, RoPE/YaRN,\nGQA Attention, SwiGLU, PagedKV/RadixCache,\nAdamW, Muon, LoRA, GRPO, AxiomLm)] as NN
   [axiom-autograd\n(Reverse Tape VJP, Forward Dual JVP,\nRichardson GradCheck, GradHealth)] as AD
 }
 
@@ -19,11 +24,11 @@ package "Layer 3: Unified SSA + Tile/Swizzle Compiler (#![forbid(unsafe_code)])"
 }
 
 package "Layer 2: Typestate Dense/Sparse Tensor & Zero-Pickle I/O (#![forbid(unsafe_code)])" {
-  [axiom-tensor\n(Tensor<Unchecked|Finite|MaskSafe|Normalized>,\nZero-Copy Strided Views,\nRadix-Sort COO/CSR/BSR,\nSafetensors v1 & GGUF-lite)] as TENSOR
+  [axiom-tensor\n(Tensor<Unchecked|Finite|MaskSafe|Normalized>,\nZero-Copy Strided Views,\nRadix-Sort COO/CSR,\nSafetensors v1 I/O)] as TENSOR
 }
 
-package "Layer 1: Multi-Hardware HAL & Memory/AMP" {
-  [axiom-hal\n(CpuBackend AVX2+FMA+Threads,\nDynamic CUDA/ROCm/Metal/Vulkan/TPU Probe,\nSlab MemoryPool, AMP GradScaler)] as HAL
+package "Layer 1: Multi-Hardware HAL, SIMD & AMP" {
+  [axiom-hal\n(AVX-512F + AVX2+FMA + Scoped Threads,\nLive PAL Driver Bridges: CUDA/NVRTC/Vulkan/ROCm/TPU,\nSlab MemoryPool, AMP GradScaler)] as HAL
 }
 
 package "Layer 0: Substrate & OS Firewall" {
@@ -31,12 +36,24 @@ package "Layer 0: Substrate & OS Firewall" {
   [axiom-core\n(#![forbid(unsafe_code)]:\nFP8/MXFP4/NF4/BitPacked DTypes,\nPhilox4x32-10 RNG,\n0-ULP DoubleDouble/ReproSum,\nMutability & Precision Guards)] as CORE
 }
 
+CLI --> MET
 CLI --> NN
 CLI --> AD
 CLI --> IR
 CLI --> TENSOR
 CLI --> HAL
 CLI --> CORE
+
+FFI --> MET
+FFI --> TENSOR
+FFI --> HAL
+FFI --> CORE
+
+MET --> NN
+MET --> AD
+MET --> TENSOR
+MET --> HAL
+MET --> CORE
 
 NN --> AD
 NN --> TENSOR

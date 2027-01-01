@@ -3,6 +3,7 @@
 
 pub mod simd;
 
+pub use simd::active_simd_isa;
 use axiom_core::{repro_dot_f32, OnlineSoftmaxAcc};
 
 /// Execution mode for CPU kernels.

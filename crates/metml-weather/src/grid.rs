@@ -1,0 +1,358 @@
+//! Global atmospheric grids: Gaussian Lat-Lon, 0-ULP WMO verification metrics (RMSE/ACC),
+//! and KIM-compatible equiangular Cubed-Sphere (6-face) <-> Lat-Lon remapping.
+
+use axiom_core::{repro_sum_f64, AxiomError, AxiomResult};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+
+/// Mean Earth radius in meters (WMO standard).
+pub const EARTH_RADIUS_M: f64 = 6_371_229.0;
+
+/// Compute `n`-point Gauss-Legendre quadrature nodes `mu in (-1, 1)` (ascending) and weights `w` (`sum w = 2.0`).
+pub fn gauss_legendre_quadrature(n: usize) -> (Vec<f64>, Vec<f64>) {
+    assert!(n >= 2, "Gauss-Legendre quadrature requires n >= 2");
+    let mut nodes = vec![0.0f64; n];
+    let mut weights = vec![0.0f64; n];
+    let half = n.div_ceil(2);
+
+    for i in 0..half {
+        // Initial Chebyshev approximation for root i
+        let mut x = (PI * ((i as f64) + 0.75) / ((n as f64) + 0.5)).cos();
+        for _ in 0..64 {
+            let mut p0 = 1.0f64;
+            let mut p1 = x;
+            for k in 2..=n {
+                let kf = k as f64;
+                let pk = ((2.0 * kf - 1.0) * x * p1 - (kf - 1.0) * p0) / kf;
+                p0 = p1;
+                p1 = pk;
+            }
+            let dp = (n as f64) * (x * p1 - p0) / (x * x - 1.0);
+            let dx = p1 / dp;
+            x -= dx;
+            if dx.abs() < 1e-15 {
+                break;
+            }
+        }
+        let mut p0 = 1.0f64;
+        let mut p1 = x;
+        for k in 2..=n {
+            let kf = k as f64;
+            let pk = ((2.0 * kf - 1.0) * x * p1 - (kf - 1.0) * p0) / kf;
+            p0 = p1;
+            p1 = pk;
+        }
+        let dp = (n as f64) * (x * p1 - p0) / (x * x - 1.0);
+        let w = 2.0 / ((1.0 - x * x) * dp * dp);
+
+        // Place symmetrically in ascending order (-1 -> +1)
+        nodes[n - 1 - i] = x;
+        weights[n - 1 - i] = w;
+        nodes[i] = -x;
+        weights[i] = w;
+    }
+    (nodes, weights)
+}
+
+/// Global Gaussian Latitude-Longitude grid `(n_lat, n_lon)`.
+#[derive(Debug, Clone)]
+pub struct LatLonGrid {
+    pub n_lat: usize,
+    pub n_lon: usize,
+    /// `mu_i = sin(lat_i)` in ascending order `(-1 -> +1)`.
+    pub sin_lat: Vec<f64>,
+    /// Latitudes in radians `[-pi/2, +pi/2]`.
+    pub lat_rad: Vec<f64>,
+    /// Longitudes in radians `[0, 2*pi)`.
+    pub lon_rad: Vec<f64>,
+    /// Gauss-Legendre weights `w_i` summing to `2.0`.
+    pub gauss_weights: Vec<f64>,
+    /// Normalized per-cell area weights summing to `1.0` over the entire globe (`n_lat * n_lon`).
+    pub cell_weights: Vec<f64>,
+}
+
+impl LatLonGrid {
+    pub fn gaussian(n_lat: usize, n_lon: usize) -> Self {
+        let (sin_lat, gauss_weights) = gauss_legendre_quadrature(n_lat);
+        let lat_rad: Vec<f64> = sin_lat.iter().map(|&mu| mu.asin()).collect();
+        let lon_rad: Vec<f64> = (0..n_lon)
+            .map(|j| TAU * (j as f64) / (n_lon as f64))
+            .collect();
+        let inv_total = 1.0 / (2.0 * n_lon as f64);
+        let mut cell_weights = Vec::with_capacity(n_lat * n_lon);
+        for &w in &gauss_weights {
+            let cw = w * inv_total;
+            for _ in 0..n_lon {
+                cell_weights.push(cw);
+            }
+        }
+        Self {
+            n_lat,
+            n_lon,
+            sin_lat,
+            lat_rad,
+            lon_rad,
+            gauss_weights,
+            cell_weights,
+        }
+    }
+
+    #[inline]
+    pub fn num_cells(&self) -> usize {
+        self.n_lat * self.n_lon
+    }
+
+    /// Global area-weighted mean evaluated with 0-ULP Double-Double `repro_sum_f64`.
+    pub fn global_mean_repro(&self, field: &[f64]) -> AxiomResult<f64> {
+        if field.len() != self.num_cells() {
+            return Err(AxiomError::ShapeMismatch {
+                expected: vec![self.n_lat, self.n_lon],
+                actual: vec![field.len()],
+            });
+        }
+        let terms: Vec<f64> = field
+            .iter()
+            .zip(self.cell_weights.iter())
+            .map(|(&v, &w)| v * w)
+            .collect();
+        Ok(repro_sum_f64(&terms))
+    }
+
+    /// Sample a global field at arbitrary `(lat_rad, lon_rad)` using periodic-longitude bilinear interpolation.
+    pub fn sample_bilinear(&self, field: &[f64], lat: f64, lon: f64) -> f64 {
+        let lon_wrap = lon.rem_euclid(TAU);
+        let f_lon = lon_wrap / TAU * (self.n_lon as f64);
+        let j0 = (f_lon.floor() as usize) % self.n_lon;
+        let j1 = (j0 + 1) % self.n_lon;
+        let tx = f_lon - f_lon.floor();
+
+        // Locate bracketing latitude indices
+        let (i0, i1, ty) = if lat <= self.lat_rad[0] {
+            (0, 0, 0.0)
+        } else if lat >= self.lat_rad[self.n_lat - 1] {
+            (self.n_lat - 1, self.n_lat - 1, 0.0)
+        } else {
+            let pos = self
+                .lat_rad
+                .partition_point(|&v| v < lat)
+                .clamp(1, self.n_lat - 1);
+            let i0 = pos - 1;
+            let i1 = pos;
+            let denom = (self.lat_rad[i1] - self.lat_rad[i0]).max(1e-12);
+            (i0, i1, ((lat - self.lat_rad[i0]) / denom).clamp(0.0, 1.0))
+        };
+
+        let f00 = field[i0 * self.n_lon + j0];
+        let f01 = field[i0 * self.n_lon + j1];
+        let f10 = field[i1 * self.n_lon + j0];
+        let f11 = field[i1 * self.n_lon + j1];
+        let top = f00 * (1.0 - tx) + f01 * tx;
+        let bot = f10 * (1.0 - tx) + f11 * tx;
+        top * (1.0 - ty) + bot * ty
+    }
+}
+
+/// 0-ULP Deterministic Latitude-Area-Weighted RMSE (WMO/ECMWF standard forecast metric).
+pub fn area_weighted_rmse_repro(
+    grid: &LatLonGrid,
+    pred: &[f64],
+    truth: &[f64],
+) -> AxiomResult<f64> {
+    if pred.len() != grid.num_cells() || truth.len() != grid.num_cells() {
+        return Err(AxiomError::ShapeMismatch {
+            expected: vec![grid.n_lat, grid.n_lon],
+            actual: vec![pred.len()],
+        });
+    }
+    let terms: Vec<f64> = pred
+        .iter()
+        .zip(truth.iter().zip(grid.cell_weights.iter()))
+        .map(|(&p, (&t, &w))| {
+            let d = p - t;
+            w * d * d
+        })
+        .collect();
+    Ok(repro_sum_f64(&terms).max(0.0).sqrt())
+}
+
+/// 0-ULP Deterministic Area-Weighted Anomaly Correlation Coefficient (ACC, WMO skill score).
+pub fn anomaly_correlation_acc_repro(
+    grid: &LatLonGrid,
+    pred: &[f64],
+    truth: &[f64],
+    climatology: &[f64],
+) -> AxiomResult<f64> {
+    if pred.len() != grid.num_cells()
+        || truth.len() != grid.num_cells()
+        || climatology.len() != grid.num_cells()
+    {
+        return Err(AxiomError::ShapeMismatch {
+            expected: vec![grid.n_lat, grid.n_lon],
+            actual: vec![pred.len()],
+        });
+    }
+    let pa: Vec<f64> = pred.iter().zip(climatology.iter()).map(|(p, c)| p - c).collect();
+    let ta: Vec<f64> = truth.iter().zip(climatology.iter()).map(|(t, c)| t - c).collect();
+    let mean_pa = grid.global_mean_repro(&pa)?;
+    let mean_ta = grid.global_mean_repro(&ta)?;
+
+    let mut num_terms = Vec::with_capacity(grid.num_cells());
+    let mut den_p_terms = Vec::with_capacity(grid.num_cells());
+    let mut den_t_terms = Vec::with_capacity(grid.num_cells());
+    for i in 0..grid.num_cells() {
+        let dp = pa[i] - mean_pa;
+        let dt = ta[i] - mean_ta;
+        let w = grid.cell_weights[i];
+        num_terms.push(w * dp * dt);
+        den_p_terms.push(w * dp * dp);
+        den_t_terms.push(w * dt * dt);
+    }
+    let num = repro_sum_f64(&num_terms);
+    let den = (repro_sum_f64(&den_p_terms) * repro_sum_f64(&den_t_terms)).sqrt();
+    if den <= 1e-15 {
+        Ok(0.0)
+    } else {
+        Ok((num / den).clamp(-1.0, 1.0))
+    }
+}
+
+/// Equiangular Cubed-Sphere Grid (`6` faces x `n x n` cells) compatible with KIM/FV3/RUST-KIM panels.
+///
+/// Face indexing: `0..3` equatorial (`lon = 0, 90, 180, 270 deg`), `4` South Pole, `5` North Pole.
+#[derive(Debug, Clone)]
+pub struct CubedSphereGrid {
+    pub n: usize,
+    pub data: Vec<f64>, // [6 * n * n]
+}
+
+impl CubedSphereGrid {
+    pub fn zeros(n: usize) -> Self {
+        Self {
+            n,
+            data: vec![0.0; 6 * n * n],
+        }
+    }
+
+    #[inline]
+    pub fn index(&self, face: usize, i: usize, j: usize) -> usize {
+        (face * self.n + i) * self.n + j
+    }
+
+    /// Map equiangular panel coordinates `(face, alpha, beta)` in `[-pi/4, pi/4]^2` to `(lat, lon)`.
+    pub fn panel_to_latlon(face: usize, alpha: f64, beta: f64) -> (f64, f64) {
+        let x = alpha.tan();
+        let y = beta.tan();
+        let (gx, gy, gz) = match face {
+            0 => (1.0, x, y),
+            1 => (-x, 1.0, y),
+            2 => (-1.0, -x, y),
+            3 => (x, -1.0, y),
+            4 => (y, x, -1.0), // South pole
+            _ => (-y, x, 1.0), // North pole
+        };
+        let r = (gx * gx + gy * gy + gz * gz).sqrt();
+        let lat = (gz / r).clamp(-1.0, 1.0).asin();
+        let lon = gy.atan2(gx).rem_euclid(TAU);
+        (lat, lon)
+    }
+
+    /// Map spherical `(lat, lon)` to equiangular cubed-sphere `(face, alpha, beta)`.
+    pub fn latlon_to_panel(lat: f64, lon: f64) -> (usize, f64, f64) {
+        let cl = lat.cos();
+        let gx = cl * lon.cos();
+        let gy = cl * lon.sin();
+        let gz = lat.sin();
+        let (ax, ay, az) = (gx.abs(), gy.abs(), gz.abs());
+
+        let (face, x, y) = if ax >= ay && ax >= az {
+            if gx >= 0.0 {
+                (0, gy / gx, gz / gx)
+            } else {
+                (2, gy / gx, -gz / gx)
+            }
+        } else if ay >= ax && ay >= az {
+            if gy >= 0.0 {
+                (1, -gx / gy, gz / gy)
+            } else {
+                (3, -gx / gy, -gz / gy)
+            }
+        } else if gz < 0.0 {
+            (4, -gy / gz, -gx / gz)
+        } else {
+            (5, gy / gz, -gx / gz)
+        };
+        (face, x.atan(), y.atan())
+    }
+
+    /// Remap a `LatLonGrid` field onto this 6-face equiangular Cubed-Sphere grid.
+    pub fn from_latlon(n: usize, grid: &LatLonGrid, field: &[f64]) -> Self {
+        let mut cs = Self::zeros(n);
+        for face in 0..6 {
+            for i in 0..n {
+                let beta = -FRAC_PI_4 + (i as f64 + 0.5) * (FRAC_PI_2 / n as f64);
+                for j in 0..n {
+                    let alpha = -FRAC_PI_4 + (j as f64 + 0.5) * (FRAC_PI_2 / n as f64);
+                    let (lat, lon) = Self::panel_to_latlon(face, alpha, beta);
+                    let idx = cs.index(face, i, j);
+                    cs.data[idx] = grid.sample_bilinear(field, lat, lon);
+                }
+            }
+        }
+        cs
+    }
+
+    /// Remap this 6-face Cubed-Sphere field back to a `LatLonGrid`.
+    pub fn to_latlon(&self, grid: &LatLonGrid) -> Vec<f64> {
+        let mut out = vec![0.0f64; grid.num_cells()];
+        let scale = (self.n as f64) / FRAC_PI_2;
+        for (i, &lat) in grid.lat_rad.iter().enumerate() {
+            for (j, &lon) in grid.lon_rad.iter().enumerate() {
+                let (face, alpha, beta) = Self::latlon_to_panel(lat, lon);
+                let fj = ((alpha + FRAC_PI_4) * scale - 0.5).clamp(0.0, (self.n - 1) as f64);
+                let fi = ((beta + FRAC_PI_4) * scale - 0.5).clamp(0.0, (self.n - 1) as f64);
+                let j0 = fj.floor() as usize;
+                let j1 = (j0 + 1).min(self.n - 1);
+                let i0 = fi.floor() as usize;
+                let i1 = (i0 + 1).min(self.n - 1);
+                let tx = fj - j0 as f64;
+                let ty = fi - i0 as f64;
+
+                let v00 = self.data[self.index(face, i0, j0)];
+                let v01 = self.data[self.index(face, i0, j1)];
+                let v10 = self.data[self.index(face, i1, j0)];
+                let v11 = self.data[self.index(face, i1, j1)];
+                let top = v00 * (1.0 - tx) + v01 * tx;
+                let bot = v10 * (1.0 - tx) + v11 * tx;
+                out[i * grid.n_lon + j] = top * (1.0 - ty) + bot * ty;
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gauss_weights_integrate_sphere_and_cubed_sphere_remaps_smooth_field() {
+        let grid = LatLonGrid::gaussian(16, 32);
+        let w_sum = repro_sum_f64(&grid.cell_weights);
+        assert!((w_sum - 1.0).abs() < 1e-13, "weights sum={w_sum}");
+
+        // Smooth planetary wave f(lat, lon) = cos(lat)^2 * cos(2 * lon)
+        let mut field = vec![0.0; grid.num_cells()];
+        for i in 0..grid.n_lat {
+            let c2 = grid.lat_rad[i].cos().powi(2);
+            for j in 0..grid.n_lon {
+                field[i * grid.n_lon + j] = c2 * (2.0 * grid.lon_rad[j]).cos();
+            }
+        }
+        let cs = CubedSphereGrid::from_latlon(16, &grid, &field);
+        let rec = cs.to_latlon(&grid);
+        let rmse = area_weighted_rmse_repro(&grid, &rec, &field).unwrap();
+        let climo = vec![0.0; grid.num_cells()];
+        let acc = anomaly_correlation_acc_repro(&grid, &rec, &field, &climo).unwrap();
+        assert!(rmse < 0.03, "cubed-sphere roundtrip rmse={rmse}");
+        assert!(acc > 0.995, "cubed-sphere roundtrip acc={acc}");
+    }
+}

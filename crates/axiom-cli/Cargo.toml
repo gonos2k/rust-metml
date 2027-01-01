@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "AxiomDL Layer 5: End-to-End Local LLM Demo, Multi-Target Codegen Showcase, and Hardware Benchmarks"
+description = "rust-metml Layer 5: End-to-End MetML Weather Forecaster, BPE Text LLM, TileIR Codegen, and AVX-512 Benchmarks"
 
 [dependencies]
 axiom-core = { path = "../axiom-core" }
@@ -13,6 +13,7 @@ axiom-tensor = { path = "../axiom-tensor" }
 axiom-ir = { path = "../axiom-ir" }
 axiom-autograd = { path = "../axiom-autograd" }
 axiom-nn = { path = "../axiom-nn" }
+metml-weather = { path = "../metml-weather" }
 
 [lints]
 workspace = true

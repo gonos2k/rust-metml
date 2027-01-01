@@ -1,57 +1,74 @@
 #![forbid(unsafe_code)]
-//! AxiomDL Layer 5 CLI:
-//! Runs live hardware discovery, typestate safety proof, 0-ULP determinism check,
-//! Radix-sort sparse benchmark, unified SSA Tile IR fusion + multi-target codegen,
-//! end-to-end AxiomLM training + Safetensors checkpoint + PagedKV/RadixCache generation,
-//! and CPU SIMD vs Scalar & Quantization benchmarks.
+//! `rust-metml` (AxiomDL v0.2.0) Layer 5 CLI:
+//! Runs live hardware discovery (AVX-512F + Vulkan/CUDA PAL bridges), typestate NaN/MaskSafe proof,
+//! Radix-Sort sparse benchmark, unified SSA Tile IR fusion + multi-target codegen,
+//! real UTF-8 Byte-Level BPE text training & serving with AxiomLM,
+//! `metml-weather` SHT / Cubed-Sphere remap / SFNO AI-Weather forecasting, and AVX-512F GEMM benchmarks.
 
 use axiom_autograd::{GradHealthMonitor, GradientChecker, Tape};
 use axiom_core::{repro_sum_f64, DType, Philox4x32, PrecisionPolicy};
 use axiom_hal::{
-    matmul_f32, matmul_f32_repro, matmul_f32_scalar, AmpController, DeviceRegistry, MemoryPool,
+    active_simd_isa, matmul_f32, matmul_f32_repro, matmul_f32_scalar, probe_cuda_live,
+    probe_vulkan_live, AmpController, DeviceRegistry, MemoryPool,
 };
 use axiom_ir::{
     execute_cpu, lower_to_target, optimize_graph, plan_memory_lifetimes, CodegenTarget, IrGraph,
     TileSchedule,
 };
 use axiom_nn::{
-    cosine_lr, grpo_step, AdamW, AxiomLm, AxiomLmConfig, GrpoConfig, LoRAAdapter, PagedKvCache,
-    QuantScheme, QuantizedLinear, RadixPrefixCache,
+    cosine_lr, grpo_step, AdamW, AxiomLm, AxiomLmConfig, BpeTokenizer, GrpoConfig, LoRAAdapter,
+    PagedKvCache, QuantScheme, QuantizedLinear, RadixPrefixCache,
 };
 use axiom_tensor::{CooMatrix, Finite, Tensor, Unchecked};
+use metml_weather::{
+    anomaly_correlation_acc_repro, area_weighted_rmse_repro, hydrostatic_balance_residual,
+    rossby_haurwitz_wave, spherical_gradient, CubedSphereGrid, LatLonGrid, SfnoForecaster,
+    SphericalHarmonics, RD_DRY_AIR,
+};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
 fn main() {
-    println!("=========================================================================");
-    println!("  AxiomDL v0.1.0 — Next-Gen Pure-Rust Local Deep Learning Framework");
-    println!("  Zero-Dep Core | Strict #![forbid(unsafe_code)] | 0-ULP | Unified TileIR");
-    println!("=========================================================================\n");
+    println!("==========================================================================");
+    println!("  rust-metml (AxiomDL v0.2.0) — Pure-Rust Local DL & AI-Weather Framework");
+    println!("  Zero-Dep Core | AVX-512F | 0-ULP | Unified TileIR | MetML SFNO + C99 FFI");
+    println!("==========================================================================\n");
 
     demo_layer0_and_layer1();
     demo_layer2_typestate_and_sparse();
     demo_layer3_unified_ssa_tile_ir();
-    demo_layer4_llm_training_serving_and_rl();
+    demo_layer4_bpe_text_llm_and_rl();
+    demo_layer48_metml_weather();
     run_benchmarks();
 }
 
 fn demo_layer0_and_layer1() {
-    println!("[1/5] Layer 0 (PAL/Core) & Layer 1 (HAL / MemoryPool / AMP)");
+    println!("[1/6] Layer 0 (PAL/Core) & Layer 1 (HAL / AVX-512F / Live Driver Bridges / AMP)");
     let reg = DeviceRegistry::discover();
     println!("  Host CPU     : {}", reg.cpu().name);
-    for note in &reg.probe_notes {
-        println!("  HAL Probe    : {note}");
+    println!("  Active SIMD  : {}", active_simd_isa());
+    match probe_vulkan_live() {
+        Some(vk) => println!(
+            "  Vulkan Live  : loaded '{}' -> live API version {}.{}.{}",
+            vk.library_name, vk.api_major, vk.api_minor, vk.api_patch
+        ),
+        None => println!("  Vulkan Live  : not present (CPU fallback)"),
+    }
+    match probe_cuda_live() {
+        Some(cu) => println!(
+            "  CUDA Live    : '{}' ver={} devices={} nvrtc={:?}",
+            cu.driver_library, cu.driver_version, cu.device_count, cu.nvrtc_version
+        ),
+        None => println!("  CUDA Live    : not present (CPU fallback active)"),
     }
 
-    // 0-ULP Double-Double deterministic reduction proof
     let ill_conditioned = [1e16_f64, 1.0, 1.0, 1.0, -1e16_f64];
     let naive_sum: f64 = ill_conditioned.iter().sum();
     let repro_sum = repro_sum_f64(&ill_conditioned);
     println!(
-        "  0-ULP Repro  : naive_sum={naive_sum:.1} (lost precision) vs DoubleDouble ReproSum={repro_sum:.1}"
+        "  0-ULP Repro  : naive_sum={naive_sum:.1} vs DoubleDouble ReproSum={repro_sum:.1}"
     );
 
-    // Slab MemoryPool reuse telemetry
     let mut pool = MemoryPool::new();
     for _ in 0..8 {
         let buf = pool.acquire(16 * 1024).unwrap();
@@ -66,12 +83,11 @@ fn demo_layer0_and_layer1() {
         100.0 * (st.alloc_hits as f64) / ((st.alloc_hits + st.alloc_misses) as f64)
     );
 
-    // AMP FP8 Forward + BF16 Backward policy
     let amp = AmpController::new(PrecisionPolicy::FP8_FWD_BF16_BWD);
     let sample = [0.125f32, -1.75, 3.5, 42.0];
     let fp8_sim = amp.cast_for_forward(&sample);
     println!(
-        "  AMP Policy   : fwd={} / bwd={} / init_scale={:.0} | sample {:?} -> {:?}",
+        "  AMP Policy   : fwd={} / bwd={} / scale={:.0} | {:?} -> {:?}",
         amp.policy.forward_compute,
         amp.policy.backward_compute,
         amp.scaler.scale(),
@@ -82,22 +98,32 @@ fn demo_layer0_and_layer1() {
 }
 
 fn demo_layer2_typestate_and_sparse() {
-    println!("[2/5] Layer 2 (4-State Phantom Typestate Safety & O(nnz) Radix Sparse)");
-    let poisoned = Tensor::<Unchecked>::from_vec_unchecked(vec![1.0, f32::NAN, 2.0], vec![3]).unwrap();
-    let rejected = poisoned.ensure_finite().is_err();
-    println!("  NaN Firewall : Tensor<Unchecked> with NaN rejected before compute = {rejected}");
-
-    let scores = Tensor::<Finite>::from_vec(vec![1.2, 2.5, -0.3, 0.8, 1.1, -0.5, 0.2, 0.9, 1.4], vec![3, 3]).unwrap();
-    let mask = Tensor::<Finite>::causal_mask(3).unwrap();
-    let masked = scores.apply_additive_mask(&mask).unwrap();
-    let probs = masked.softmax_last_dim().unwrap();
-    let row0_sum: f32 = probs.to_vec_f32()[0..3].iter().sum();
-    let row2_sum: f32 = probs.to_vec_f32()[6..9].iter().sum();
+    println!("[2/6] Layer 2 (4-State Phantom Typestate Safety & O(nnz) Radix Sparse)");
+    let poisoned =
+        Tensor::<Unchecked>::from_vec_unchecked(vec![1.0, f32::NAN, 2.0], vec![3]).unwrap();
     println!(
-        "  MaskSafe -> Normalized: Finite + CausalMask -> Softmax row sums = [{row0_sum:.6}, ..., {row2_sum:.6}] (0 NaN guaranteed)"
+        "  NaN Firewall : Tensor<Unchecked> with NaN rejected before compute = {}",
+        poisoned.ensure_finite().is_err()
     );
 
-    // Radix Sort COO -> CSR
+    let scores = Tensor::<Finite>::from_vec(
+        vec![1.2, 2.5, -0.3, 0.8, 1.1, -0.5, 0.2, 0.9, 1.4],
+        vec![3, 3],
+    )
+    .unwrap();
+    let mask = Tensor::<Finite>::causal_mask(3).unwrap();
+    let probs = scores
+        .apply_additive_mask(&mask)
+        .unwrap()
+        .softmax_last_dim()
+        .unwrap();
+    let pv = probs.to_vec_f32();
+    println!(
+        "  MaskSafe->Norm: Finite + CausalMask -> Softmax row sums = [{:.6}, {:.6}] (0 NaN)",
+        pv[0..3].iter().sum::<f32>(),
+        pv[6..9].iter().sum::<f32>()
+    );
+
     let n = 1024;
     let nnz = 20_000;
     let mut rng = Philox4x32::new(77, 1);
@@ -116,10 +142,9 @@ fn demo_layer2_typestate_and_sparse() {
     let t0 = Instant::now();
     let csr = coo.to_csr_radix();
     let radix_ms = t0.elapsed().as_secs_f64() * 1e3;
-    let x = vec![1.0f32; n];
-    let y = csr.spmv(&x).unwrap();
+    let y = csr.spmv(&vec![1.0f32; n]).unwrap();
     println!(
-        "  Radix Sparse : {n}x{n} COO({nnz} entries) -> CSR(nnz={}) in {radix_ms:.2} ms | SpMV[0]={:.2}",
+        "  Radix Sparse : {n}x{n} COO({nnz}) -> CSR(nnz={}) in {radix_ms:.2} ms | SpMV[0]={:.2}",
         csr.nnz(),
         y[0]
     );
@@ -127,7 +152,7 @@ fn demo_layer2_typestate_and_sparse() {
 }
 
 fn demo_layer3_unified_ssa_tile_ir() {
-    println!("[3/5] Layer 3 (Unified SSA Graph -> Fusion -> Memory Plan -> Multi-Target TileSchedule)");
+    println!("[3/6] Layer 3 (Unified SSA Graph -> Fusion -> Memory Plan -> Multi-Target Codegen)");
     let mut g = IrGraph::new();
     let x = g.add_input("x", vec![16, 64], DType::F32);
     let w = g.add_input("w", vec![64, 64], DType::F32);
@@ -136,11 +161,11 @@ fn demo_layer3_unified_ssa_tile_ir() {
     let gamma = g.add_input("gamma", vec![64], DType::F32);
 
     let mm = g.matmul(x, w).unwrap();
-    let _dup_mm = g.matmul(x, w).unwrap(); // Redundant op -> CSE
+    let _dup_mm = g.matmul(x, w).unwrap();
     let add_b = g.add(mm, b).unwrap();
-    let act = g.silu(add_b); // Fuses into FusedMatMulAddSiLU
+    let act = g.silu(add_b);
     let added_res = g.add(act, res).unwrap();
-    let norm = g.rmsnorm(added_res, gamma, 1e-5); // Fuses into FusedResidualRmsNorm
+    let norm = g.rmsnorm(added_res, gamma, 1e-5);
     g.set_outputs(vec![norm]);
 
     let (opt, report) = optimize_graph(&g);
@@ -154,10 +179,8 @@ fn demo_layer3_unified_ssa_tile_ir() {
         report.dce_eliminated
     );
     println!(
-        "  LifetimePlan : naive={} B -> planned_peak={} B ({:.1}% static buffer savings)",
-        plan.naive_total_bytes,
-        plan.planned_peak_bytes,
-        plan.savings_percent()
+        "  LifetimePlan : naive={} B -> planned_peak={} B",
+        plan.naive_total_bytes, plan.planned_peak_bytes
     );
 
     let rng = Philox4x32::new(123, 0);
@@ -187,7 +210,7 @@ fn demo_layer3_unified_ssa_tile_ir() {
     ] {
         let k = lower_to_target(&opt, sched, target);
         println!(
-            "  Tile Codegen : {:?} -> entry='{}' ({} lines, BM={}, BN={}, BK={}, swizzle_xor={})",
+            "  Tile Codegen : {:?} -> '{}' ({} lines, BM={}, BN={}, BK={}, swizzle_xor={})",
             k.target,
             k.entry_point,
             k.source.lines().count(),
@@ -200,10 +223,9 @@ fn demo_layer3_unified_ssa_tile_ir() {
     println!();
 }
 
-fn demo_layer4_llm_training_serving_and_rl() {
-    println!("[4/5] Layer 4 (Autograd Check -> Live AxiomLM Training -> Safetensors -> PagedKV -> GRPO)");
+fn demo_layer4_bpe_text_llm_and_rl() {
+    println!("[4/6] Layer 4 (Autograd Check -> Byte-Level BPE Text AxiomLM -> Safetensors -> GRPO)");
 
-    // Analytical VJP vs 4th-order Richardson finite differences
     let x_chk = vec![0.4f32, -0.3, 0.6, -0.2, 0.5, -0.1, 0.2, 0.3];
     let w_chk = vec![1.0f32, 1.1, 0.9, 1.05];
     let eval_fn = |xv: &[f32]| -> (f64, Vec<f32>) {
@@ -220,86 +242,90 @@ fn demo_layer4_llm_training_serving_and_rl() {
     let (_, ana) = eval_fn(&x_chk);
     let chk = GradientChecker::default().check(&x_chk, &ana, |p| eval_fn(p).0);
     println!(
-        "  GradCheck    : passed={} (Richardson 4th-order max_abs_err={:.2e}, max_rel_err={:.2e})",
+        "  GradCheck    : passed={} (Richardson 4th-order abs={:.2e}, rel={:.2e})",
         chk.passed, chk.max_abs_err, chk.max_rel_err
     );
 
-    // End-to-End AxiomLM training on a byte-level pattern
+    // Train Byte-Level BPE on a real weather bulletin corpus
+    let corpus = "KIM FORECAST 500hPa: Seoul clear 12C, Busan wind 8m/s. ";
+    let bpe_train_text = corpus.repeat(4);
+    let tokenizer = BpeTokenizer::train(&bpe_train_text, 288);
+    let tokens = tokenizer.encode(corpus);
+    println!(
+        "  BPE Tokenizer: vocab={}, merges={}, '{}' ({} bytes -> {} tokens)",
+        tokenizer.vocab_size(),
+        tokenizer.num_merges(),
+        corpus.trim(),
+        corpus.len(),
+        tokens.len()
+    );
+
     let cfg = AxiomLmConfig {
-        vocab_size: 32,
+        vocab_size: tokenizer.vocab_size(),
         d_model: 48,
         n_layers: 2,
         n_heads: 4,
         n_kv_heads: 2,
         ffn_dim: 96,
-        max_seq_len: 32,
+        max_seq_len: 64,
         rms_eps: 1e-5,
     };
     let mut model = AxiomLm::new(cfg, 2027);
-    let mut optim = AdamW::new(&model.param_sizes(), 1.5e-2, 0.01);
+    let mut optim = AdamW::new(&model.param_sizes(), 2e-2, 0.01);
     let mut monitor = GradHealthMonitor::new();
-    let seq = [2, 5, 9, 14, 21, 7, 11, 18, 25, 3, 6, 12];
-    let inputs = &seq[..seq.len() - 1];
-    let targets = &seq[1..];
+    let inputs = &tokens[..tokens.len() - 1];
+    let targets = &tokens[1..];
 
     let t0 = Instant::now();
     let mut first_loss = 0.0f32;
     let mut final_loss = 0.0f32;
-    let mut last_health = None;
-    let steps = 45;
+    let steps = 55;
     for step in 0..steps {
-        let lr = cosine_lr(step, 5, steps, 1.5e-2, 2e-3);
-        let (loss, health) = model
+        let lr = cosine_lr(step, 5, steps, 2e-2, 2e-3);
+        let (loss, _) = model
             .train_step(inputs, targets, &mut optim, &mut monitor, lr, 1.0)
             .unwrap();
         if step == 0 {
             first_loss = loss;
         }
         final_loss = loss;
-        last_health = Some(health);
     }
     let train_ms = t0.elapsed().as_secs_f64() * 1e3;
-    let h = last_health.unwrap();
     println!(
-        "  AxiomLM Train: params={}, {steps} steps in {train_ms:.1} ms | loss {first_loss:.4} -> {final_loss:.4} | grad_l2={:.3}, fp8_headroom={:.1} bits",
-        model.param_count(),
-        h.l2_norm,
-        h.fp8_headroom_bits
+        "  BPE AxiomLM  : params={}, {steps} steps in {train_ms:.1} ms | loss {first_loss:.4} -> {final_loss:.4}",
+        model.param_count()
     );
 
-    // Zero-pickle Safetensors save & reload roundtrip
-    let ckpt_path = std::env::temp_dir().join("axiom_lm_demo.safetensors");
+    // Zero-pickle Safetensors roundtrip + PagedKV/RadixCache text generation
+    let ckpt_path = std::env::temp_dir().join("metml_bpe_lm.safetensors");
     model.save_checkpoint(&ckpt_path).unwrap();
     let mut reloaded = AxiomLm::new(cfg, 9999);
     reloaded.load_checkpoint(&ckpt_path).unwrap();
     let _ = std::fs::remove_file(&ckpt_path);
 
-    // Autoregressive generation with PagedKvCache + RadixPrefixCache
+    let prompt_ids = tokenizer.encode("KIM FORECAST");
     let kv_dim = cfg.n_kv_heads * (cfg.d_model / cfg.n_heads);
     let mut kv_cache = PagedKvCache::new(16, 4, kv_dim);
     let mut page_table = Vec::new();
-    let generated = reloaded
-        .generate_greedy(&seq[..4], 8, &mut kv_cache, &mut page_table)
+    let gen_len = tokens.len().saturating_sub(prompt_ids.len());
+    let gen_ids = reloaded
+        .generate_greedy(&prompt_ids, gen_len, &mut kv_cache, &mut page_table)
         .unwrap();
     let mut radix = RadixPrefixCache::new(4);
-    radix.insert_prefix(&generated, &page_table);
-    let (matched_toks, _) = radix.match_prefix(&generated);
+    radix.insert_prefix(&gen_ids, &page_table);
+    let (matched_toks, _) = radix.match_prefix(&gen_ids);
     println!(
-        "  Serving      : prompt={:?} -> generated={:?} | target={:?}",
-        &seq[..4],
-        generated,
-        seq
+        "  Text Decode  : prompt='KIM FORECAST' -> '{}'",
+        tokenizer.decode(&gen_ids).trim()
     );
     println!(
-        "  KV & Radix   : allocated_blocks={}, free_blocks={}, radix_prefix_matched={matched_toks} tokens",
+        "  KV & Radix   : blocks={}, free={}, radix_prefix_matched={matched_toks} tokens",
         page_table.len(),
         kv_cache.free_blocks()
     );
 
-    // LoRA + GRPO RL Post-Training check
     let lora = LoRAAdapter::new(48, 48, 4, 8.0, &Philox4x32::new(55, 0));
-    let x_l = Tensor::<Finite>::ones(vec![2, 48]);
-    let delta = lora.forward_delta(&x_l).unwrap();
+    let delta = lora.forward_delta(&Tensor::<Finite>::ones(vec![2, 48])).unwrap();
     let grpo = grpo_step(
         &[-0.9, -1.4, -0.7, -1.8],
         &[-0.95, -1.35, -0.75, -1.75],
@@ -308,7 +334,7 @@ fn demo_layer4_llm_training_serving_and_rl() {
         GrpoConfig::default(),
     );
     println!(
-        "  LoRA & GRPO  : LoRA init delta_sum={:.1} (exact 0) | GRPO loss={:.4}, KL={:.5}",
+        "  LoRA & GRPO  : LoRA init delta={:.1} | GRPO loss={:.4}, KL={:.5}",
         delta.sum_all_repro(),
         grpo.loss,
         grpo.mean_kl
@@ -316,45 +342,112 @@ fn demo_layer4_llm_training_serving_and_rl() {
     println!();
 }
 
-fn run_benchmarks() {
-    println!("[5/5] Hardware & Quantization Benchmarks (Release Build)");
-    let (m, k, n) = (256, 256, 256);
-    let rng = Philox4x32::new(404, 0);
-    let a = Tensor::<Finite>::randn(vec![m, k], 0.0, 0.5, &rng).to_vec_f32();
-    let b = Tensor::<Finite>::randn(vec![k, n], 0.0, 0.5, &rng.split(1)).to_vec_f32();
-    let mut c_scalar = vec![0.0f32; m * n];
-    let mut c_simd = vec![0.0f32; m * n];
-    let mut c_repro = vec![0.0f32; m * n];
-    let flops = 2.0 * (m as f64) * (k as f64) * (n as f64);
+fn demo_layer48_metml_weather() {
+    println!("[5/6] Layer 4.8 (metml-weather: SHT, Cubed-Sphere Remap, Physics Losses, SFNO Forecast)");
+    let grid = LatLonGrid::gaussian(16, 32);
+    let sht = SphericalHarmonics::new(grid.clone(), 10);
 
-    let t0 = Instant::now();
-    matmul_f32_scalar(&a, &b, &mut c_scalar, m, k, n);
-    let scalar_s = t0.elapsed().as_secs_f64();
-
-    // Warmup + average 5 iterations for AVX2+FMA multi-threaded GEMM
-    matmul_f32(&a, &b, &mut c_simd, m, k, n);
-    let iters = 5;
-    let t1 = Instant::now();
-    for _ in 0..iters {
-        matmul_f32(&a, &b, &mut c_simd, m, k, n);
-    }
-    let simd_s = t1.elapsed().as_secs_f64() / iters as f64;
-
-    let t2 = Instant::now();
-    matmul_f32_repro(&a, &b, &mut c_repro, m, k, n);
-    let repro_s = t2.elapsed().as_secs_f64();
-
+    // 1. Rossby-Haurwitz wave & SHT roundtrip + Spherical Laplacian
+    let z500_t0 = rossby_haurwitz_wave(&grid, 0.0, 4);
+    let z500_t1 = rossby_haurwitz_wave(&grid, 0.25, 4);
+    let climo = vec![0.0; grid.num_cells()];
+    let spec = sht.forward(&z500_t0);
+    let rec = sht.inverse(&spec);
+    let sht_err = area_weighted_rmse_repro(&grid, &rec, &z500_t0).unwrap();
+    let lap = spec.apply_spherical_laplacian();
+    let (gx, _gy) = spherical_gradient(&grid, &z500_t0).unwrap();
     println!(
-        "  GEMM 256^3   : Scalar={:.2} ms ({:.2} GFLOP/s) | AVX2+FMA+MT={:.2} ms ({:.2} GFLOP/s, {:.1}x speedup) | 0-ULP Repro={:.2} ms",
-        scalar_s * 1e3,
-        flops / scalar_s / 1e9,
-        simd_s * 1e3,
-        flops / simd_s / 1e9,
-        scalar_s / simd_s,
-        repro_s * 1e3,
+        "  SHT & Stencil: Gaussian {}x{} T10 | SHT RMSE={sht_err:.2e} | max|grad_x|={:.2e} m^-1 | lap_E(4)={:.2e}",
+        grid.n_lat,
+        grid.n_lon,
+        gx.iter().map(|v| v.abs()).fold(0.0f64, f64::max),
+        lap.degree_spectrum()[4]
     );
 
-    // Quantization comparison on 128x256 linear projection
+    // 2. KIM-compatible 6-face Cubed-Sphere <-> LatLon Remap
+    let cs = CubedSphereGrid::from_latlon(16, &grid, &z500_t0);
+    let cs_back = cs.to_latlon(&grid);
+    let cs_rmse = area_weighted_rmse_repro(&grid, &cs_back, &z500_t0).unwrap();
+    let cs_acc = anomaly_correlation_acc_repro(&grid, &cs_back, &z500_t0, &climo).unwrap();
+    println!(
+        "  Cubed-Sphere : LatLon -> 6x16x16 KIM Panel -> LatLon | 0-ULP RMSE={cs_rmse:.4}, ACC={cs_acc:.5}"
+    );
+
+    // 3. Vertical Hydrostatic Balance Check
+    let p_pa: [f64; 4] = [100_000.0, 85_000.0, 50_000.0, 20_000.0];
+    let tv_k = [265.0; 4];
+    let phi: Vec<f64> = p_pa
+        .iter()
+        .map(|&p| -RD_DRY_AIR * 265.0 * (p / p_pa[0]).ln())
+        .collect();
+    let hydro_res = hydrostatic_balance_residual(&phi, &tv_k, &p_pa).unwrap();
+    println!("  Hydrostatic  : 4-level isothermal profile balance residual = {hydro_res:.2e}");
+
+    // 4. Live SFNO AI-Weather Forecaster Training with Mass-Conserving Physics Loss
+    let mut sfno = SfnoForecaster::new(grid, 8);
+    let t0 = Instant::now();
+    let first = sfno.train_step(&z500_t0, &z500_t1, &climo, 0.8, 2.0).unwrap();
+    let mut last = first;
+    for _ in 0..79 {
+        last = sfno.train_step(&z500_t0, &z500_t1, &climo, 0.8, 2.0).unwrap();
+    }
+    let sfno_ms = t0.elapsed().as_secs_f64() * 1e3;
+    println!(
+        "  SFNO Forecast: params={}, 80 steps in {sfno_ms:.1} ms | RMSE {:.4} -> {:.6} | ACC {:.4} -> {:.6} | mass_drift={:.2e}",
+        sfno.param_count(),
+        first.rmse,
+        last.rmse,
+        first.acc,
+        last.acc,
+        last.loss.mass_drift_abs
+    );
+    println!();
+}
+
+fn run_benchmarks() {
+    println!("[6/6] Hardware ({}) & Quantization Benchmarks", active_simd_isa());
+    let rng = Philox4x32::new(404, 0);
+
+    for &dim in &[256usize, 512usize] {
+        let (m, k, n) = (dim, dim, dim);
+        let a = Tensor::<Finite>::randn(vec![m, k], 0.0, 0.5, &rng).to_vec_f32();
+        let b = Tensor::<Finite>::randn(vec![k, n], 0.0, 0.5, &rng.split(1)).to_vec_f32();
+        let mut c_scalar = vec![0.0f32; m * n];
+        let mut c_simd = vec![0.0f32; m * n];
+        let flops = 2.0 * (m as f64) * (k as f64) * (n as f64);
+
+        let t0 = Instant::now();
+        matmul_f32_scalar(&a, &b, &mut c_scalar, m, k, n);
+        let scalar_s = t0.elapsed().as_secs_f64();
+
+        matmul_f32(&a, &b, &mut c_simd, m, k, n);
+        let iters = if dim == 256 { 8 } else { 4 };
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            matmul_f32(&a, &b, &mut c_simd, m, k, n);
+        }
+        let simd_s = t1.elapsed().as_secs_f64() / iters as f64;
+
+        let repro_str = if dim == 256 {
+            let mut c_repro = vec![0.0f32; m * n];
+            let t2 = Instant::now();
+            matmul_f32_repro(&a, &b, &mut c_repro, m, k, n);
+            format!(" | 0-ULP Repro={:.2} ms", t2.elapsed().as_secs_f64() * 1e3)
+        } else {
+            String::new()
+        };
+
+        println!(
+            "  GEMM {:>3}^3   : Scalar={:>6.2} ms ({:>5.2} GFLOP/s) | SIMD+MT={:>5.2} ms ({:>6.2} GFLOP/s, {:.2}x){repro_str}",
+            dim,
+            scalar_s * 1e3,
+            flops / scalar_s / 1e9,
+            simd_s * 1e3,
+            flops / simd_s / 1e9,
+            scalar_s / simd_s,
+        );
+    }
+
     let x = Tensor::<Finite>::randn(vec![16, 128], 0.0, 0.5, &rng.split(2));
     let w = Tensor::<Finite>::randn(vec![128, 256], 0.0, 0.25, &rng.split(3));
     let ref_y = x.matmul(&w).unwrap().to_vec_f32();

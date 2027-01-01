@@ -33,7 +33,7 @@ pub struct RopeTable {
 
 impl RopeTable {
     pub fn new(cfg: RopeConfig, max_seq: usize) -> Self {
-        assert!(cfg.head_dim % 2 == 0 && cfg.head_dim > 0);
+        assert!(cfg.head_dim.is_multiple_of(2) && cfg.head_dim > 0);
         let half = cfg.head_dim / 2;
         let mscale = if cfg.yarn_scale > 1.0 {
             (0.1 * cfg.yarn_scale.ln() + 1.0) as f32

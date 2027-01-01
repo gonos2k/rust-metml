@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn aligned_buffer_respects_64b_alignment() {
         let mut buf = AlignedBuffer::new_zeroed(256, 64, NumaNodeId::UNSPECIFIED).unwrap();
-        assert_eq!((buf.as_slice().as_ptr() as usize) % 64, 0);
+        assert!((buf.as_slice().as_ptr() as usize).is_multiple_of(64));
         buf.as_mut_slice()[0] = 42;
         assert_eq!(buf.as_slice()[0], 42);
     }

@@ -13,6 +13,7 @@ pub mod llm;
 pub mod optim;
 pub mod quant;
 pub mod rope;
+pub mod tokenizer;
 
 pub use kv_cache::{KvBlockId, PagedKvCache, RadixPrefixCache};
 pub use llm::{AxiomLm, AxiomLmConfig};
@@ -21,3 +22,4 @@ pub use optim::{
 };
 pub use quant::{QuantScheme, QuantizedLinear};
 pub use rope::{RopeConfig, RopeTable};
+pub use tokenizer::BpeTokenizer;

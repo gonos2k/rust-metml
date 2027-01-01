@@ -40,7 +40,7 @@ impl DType {
     #[inline]
     pub const fn byte_size(self) -> Option<usize> {
         let bits = self.bit_width();
-        if bits >= 8 && bits % 8 == 0 {
+        if bits >= 8 && bits.is_multiple_of(8) {
             Some(bits / 8)
         } else {
             None
@@ -387,7 +387,7 @@ impl MxFp4Block {
         for i in 0..Self::BLOCK_SIZE {
             let v = values.get(i).copied().unwrap_or(0.0);
             let nib = encode_fp4_e2m1(v * inv_scale);
-            if i % 2 == 0 {
+            if i.is_multiple_of(2) {
                 packed[i / 2] |= nib & 0x0F;
             } else {
                 packed[i / 2] |= (nib & 0x0F) << 4;
@@ -402,7 +402,7 @@ impl MxFp4Block {
         let mut out = [0.0f32; Self::BLOCK_SIZE];
         for (i, slot) in out.iter_mut().enumerate() {
             let byte = self.packed[i / 2];
-            let nib = if i % 2 == 0 { byte & 0x0F } else { (byte >> 4) & 0x0F };
+            let nib = if i.is_multiple_of(2) { byte & 0x0F } else { (byte >> 4) & 0x0F };
             *slot = decode_fp4_e2m1(nib) * scale;
         }
         out
@@ -488,7 +488,7 @@ impl Nf4Block {
                     best = idx as u8;
                 }
             }
-            if i % 2 == 0 {
+            if i.is_multiple_of(2) {
                 packed[i / 2] |= best & 0x0F;
             } else {
                 packed[i / 2] |= (best & 0x0F) << 4;
@@ -505,7 +505,7 @@ impl Nf4Block {
         let mut out = [0.0f32; Self::BLOCK_SIZE];
         for (i, slot) in out.iter_mut().enumerate() {
             let byte = self.packed[i / 2];
-            let idx = if i % 2 == 0 { byte & 0x0F } else { (byte >> 4) & 0x0F };
+            let idx = if i.is_multiple_of(2) { byte & 0x0F } else { (byte >> 4) & 0x0F };
             *slot = NF4_LEVELS[idx as usize] * scale;
         }
         out

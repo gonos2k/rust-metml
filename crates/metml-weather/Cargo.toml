@@ -1,0 +1,13 @@
+[package]
+name = "metml-weather"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "rust-metml Layer 4.8: Pure-Rust Spherical Harmonics (SHT), Cubed-Sphere Remapping, Physics Conservation Losses, and SFNO AI-Weather Forecaster"
+
+[dependencies]
+axiom-core = { path = "../axiom-core" }
+
+[lints]
+workspace = true

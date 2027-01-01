@@ -1,0 +1,213 @@
+//! Spherical atmospheric stencil operators & differentiable physics conservation losses.
+
+use crate::grid::{LatLonGrid, EARTH_RADIUS_M};
+use axiom_core::{repro_sum_f64, AxiomError, AxiomResult};
+use core::f64::consts::TAU;
+
+/// Dry air specific gas constant `R_d` in `J / (kg * K)`.
+pub const RD_DRY_AIR: f64 = 287.05;
+
+/// Generate a synthetic Rossby-Haurwitz planetary wave field on the sphere at phase `phase_rad`.
+/// Classic WMO/Williamson atmospheric dynamics benchmark (wavenumber `m = 4`).
+pub fn rossby_haurwitz_wave(grid: &LatLonGrid, phase_rad: f64, wavenumber: usize) -> Vec<f64> {
+    let m = wavenumber as f64;
+    let mut out = Vec::with_capacity(grid.num_cells());
+    for &lat in &grid.lat_rad {
+        let cos_l = lat.cos();
+        let sin_l = lat.sin();
+        // Background zonal jet + Rossby wavenumber-m perturbation
+        let bg = 0.5 * (1.0 - sin_l * sin_l);
+        let wave_amp = cos_l.powi(wavenumber as i32) * (1.0 + 0.25 * sin_l);
+        for &lon in &grid.lon_rad {
+            let val = bg + 0.8 * wave_amp * (m * (lon - phase_rad)).cos();
+            out.push(val);
+        }
+    }
+    out
+}
+
+/// Spherical horizontal gradient `(df/dx, df/dy)` in `1/m` using periodic-longitude central differences.
+pub fn spherical_gradient(grid: &LatLonGrid, field: &[f64]) -> AxiomResult<(Vec<f64>, Vec<f64>)> {
+    if field.len() != grid.num_cells() {
+        return Err(AxiomError::ShapeMismatch {
+            expected: vec![grid.n_lat, grid.n_lon],
+            actual: vec![field.len()],
+        });
+    }
+    let dlon = TAU / (grid.n_lon as f64);
+    let mut df_dx = vec![0.0f64; grid.num_cells()];
+    let mut df_dy = vec![0.0f64; grid.num_cells()];
+
+    for i in 0..grid.n_lat {
+        let cos_lat = grid.lat_rad[i].cos().max(1e-4);
+        let inv_2dx = 1.0 / (2.0 * EARTH_RADIUS_M * cos_lat * dlon);
+        let i_prev = i.saturating_sub(1);
+        let i_next = (i + 1).min(grid.n_lat - 1);
+        let dlat = (grid.lat_rad[i_next] - grid.lat_rad[i_prev]).max(1e-8);
+        let inv_dy = 1.0 / (EARTH_RADIUS_M * dlat);
+
+        for j in 0..grid.n_lon {
+            let j_prev = (j + grid.n_lon - 1) % grid.n_lon;
+            let j_next = (j + 1) % grid.n_lon;
+            let idx = i * grid.n_lon + j;
+            df_dx[idx] = (field[i * grid.n_lon + j_next] - field[i * grid.n_lon + j_prev]) * inv_2dx;
+            df_dy[idx] = (field[i_next * grid.n_lon + j] - field[i_prev * grid.n_lon + j]) * inv_dy;
+        }
+    }
+    Ok((df_dx, df_dy))
+}
+
+/// Spherical horizontal divergence `(1/(R cos phi)) * (du/dlon + d(v cos phi)/dlat)`.
+pub fn spherical_divergence(grid: &LatLonGrid, u: &[f64], v: &[f64]) -> AxiomResult<Vec<f64>> {
+    if u.len() != grid.num_cells() || v.len() != grid.num_cells() {
+        return Err(AxiomError::ShapeMismatch {
+            expected: vec![grid.n_lat, grid.n_lon],
+            actual: vec![u.len()],
+        });
+    }
+    let dlon = TAU / (grid.n_lon as f64);
+    let mut div = vec![0.0f64; grid.num_cells()];
+    for i in 0..grid.n_lat {
+        let cos_lat = grid.lat_rad[i].cos().max(1e-4);
+        let i_prev = i.saturating_sub(1);
+        let i_next = (i + 1).min(grid.n_lat - 1);
+        let dlat = (grid.lat_rad[i_next] - grid.lat_rad[i_prev]).max(1e-8);
+        let cos_prev = grid.lat_rad[i_prev].cos();
+        let cos_next = grid.lat_rad[i_next].cos();
+
+        for j in 0..grid.n_lon {
+            let j_prev = (j + grid.n_lon - 1) % grid.n_lon;
+            let j_next = (j + 1) % grid.n_lon;
+            let du_dlon = (u[i * grid.n_lon + j_next] - u[i * grid.n_lon + j_prev]) / (2.0 * dlon);
+            let dvcos_dlat = (v[i_next * grid.n_lon + j] * cos_next
+                - v[i_prev * grid.n_lon + j] * cos_prev)
+                / dlat;
+            div[i * grid.n_lon + j] = (du_dlon + dvcos_dlat) / (EARTH_RADIUS_M * cos_lat);
+        }
+    }
+    Ok(div)
+}
+
+/// Hydrostatic balance residual MSE over vertical pressure levels:
+/// `r_k = (Phi_{k+1} - Phi_k) / ln(p_{k+1} / p_k) + R_d * 0.5 * (Tv_{k+1} + Tv_k)`.
+pub fn hydrostatic_balance_residual(
+    geopotential: &[f64],
+    virtual_temp_k: &[f64],
+    pressure_pa: &[f64],
+) -> AxiomResult<f64> {
+    let n = geopotential.len();
+    if n < 2 || virtual_temp_k.len() != n || pressure_pa.len() != n {
+        return Err(AxiomError::InvalidArgument(
+            "hydrostatic profile arrays must have equal length >= 2".to_string(),
+        ));
+    }
+    let mut sq_terms = Vec::with_capacity(n - 1);
+    for k in 0..(n - 1) {
+        let d_phi = geopotential[k + 1] - geopotential[k];
+        let d_lnp = (pressure_pa[k + 1] / pressure_pa[k]).ln();
+        let tv_mid = 0.5 * (virtual_temp_k[k] + virtual_temp_k[k + 1]);
+        let res = d_phi / d_lnp + RD_DRY_AIR * tv_mid;
+        sq_terms.push(res * res);
+    }
+    Ok(repro_sum_f64(&sq_terms) / ((n - 1) as f64))
+}
+
+/// Breakdown of combined data + physics conservation loss.
+#[derive(Debug, Clone, Copy)]
+pub struct PhysicsLossReport {
+    pub total_loss: f64,
+    pub area_mse: f64,
+    pub mass_drift_abs: f64,
+    pub mass_penalty: f64,
+}
+
+/// Differentiable Area-Weighted MSE + 0-ULP Global Mass Conservation Penalty.
+///
+/// `L = sum_k w_k (pred_k - target_k)^2 + lambda_mass * (sum_k w_k (pred_k - init_k))^2`
+/// Returns `(PhysicsLossReport, dL/dpred)` for exact gradient backpropagation!
+pub fn mass_conserving_mse_loss_and_grad(
+    grid: &LatLonGrid,
+    pred: &[f64],
+    target: &[f64],
+    initial_state: &[f64],
+    lambda_mass: f64,
+) -> AxiomResult<(PhysicsLossReport, Vec<f64>)> {
+    let n = grid.num_cells();
+    if pred.len() != n || target.len() != n || initial_state.len() != n {
+        return Err(AxiomError::ShapeMismatch {
+            expected: vec![grid.n_lat, grid.n_lon],
+            actual: vec![pred.len()],
+        });
+    }
+    let mut mse_terms = Vec::with_capacity(n);
+    let mut mass_terms = Vec::with_capacity(n);
+    for i in 0..n {
+        let w = grid.cell_weights[i];
+        let err = pred[i] - target[i];
+        mse_terms.push(w * err * err);
+        mass_terms.push(w * (pred[i] - initial_state[i]));
+    }
+    let area_mse = repro_sum_f64(&mse_terms);
+    let mass_drift = repro_sum_f64(&mass_terms);
+    let mass_penalty = lambda_mass * mass_drift * mass_drift;
+    let total_loss = area_mse + mass_penalty;
+
+    let mut grad = Vec::with_capacity(n);
+    for i in 0..n {
+        let w = grid.cell_weights[i];
+        let g = 2.0 * w * (pred[i] - target[i]) + 2.0 * lambda_mass * mass_drift * w;
+        grad.push(g);
+    }
+
+    Ok((
+        PhysicsLossReport {
+            total_loss,
+            area_mse,
+            mass_drift_abs: mass_drift.abs(),
+            mass_penalty,
+        },
+        grad,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hydrostatic_residual_vanishes_for_isothermal_atmosphere() {
+        let t0 = 260.0f64;
+        let p: [f64; 4] = [100_000.0, 85_000.0, 50_000.0, 20_000.0];
+        let tv = [t0; 4];
+        // Exact isothermal hydrostatic relation: Phi(p) = -R_d * T0 * ln(p / p0)
+        let phi: Vec<f64> = p.iter().map(|&pk| -RD_DRY_AIR * t0 * (pk / p[0]).ln()).collect();
+        let res = hydrostatic_balance_residual(&phi, &tv, &p).unwrap();
+        assert!(res < 1e-18, "hydrostatic res={res}");
+    }
+
+    #[test]
+    fn mass_conservation_grad_matches_finite_difference() {
+        let grid = LatLonGrid::gaussian(6, 12);
+        let init = rossby_haurwitz_wave(&grid, 0.0, 2);
+        let target = rossby_haurwitz_wave(&grid, 0.3, 2);
+        let mut pred = init.clone();
+        pred[5] += 0.25;
+        let (_, grad) = mass_conserving_mse_loss_and_grad(&grid, &pred, &target, &init, 5.0).unwrap();
+
+        let h = 1e-6;
+        let mut p_plus = pred.clone();
+        p_plus[5] += h;
+        let mut p_minus = pred.clone();
+        p_minus[5] -= h;
+        let lp = mass_conserving_mse_loss_and_grad(&grid, &p_plus, &target, &init, 5.0)
+            .unwrap()
+            .0
+            .total_loss;
+        let lm = mass_conserving_mse_loss_and_grad(&grid, &p_minus, &target, &init, 5.0)
+            .unwrap()
+            .0
+            .total_loss;
+        let fd = (lp - lm) / (2.0 * h);
+        assert!((grad[5] - fd).abs() < 1e-7, "ana={} fd={}", grad[5], fd);
+    }
+}

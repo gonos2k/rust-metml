@@ -54,7 +54,7 @@ pub fn encode_safetensors_bytes(
     let header_json = format!("{{{}}}", entries.join(","));
     let mut header_bytes = header_json.into_bytes();
     // 8-byte align header per Safetensors best practice
-    while header_bytes.len() % 8 != 0 {
+    while !header_bytes.len().is_multiple_of(8) {
         header_bytes.push(b' ');
     }
 
@@ -87,7 +87,7 @@ pub fn decode_safetensors_bytes(bytes: &[u8]) -> AxiomResult<BTreeMap<String, Te
         if dtype != DType::F32 {
             return Err(AxiomError::UnsupportedDType(dtype));
         }
-        if start > end || end > data_base.len() || (end - start) % 4 != 0 {
+        if start > end || end > data_base.len() || !(end - start).is_multiple_of(4) {
             return Err(AxiomError::IoError(format!(
                 "invalid data_offsets [{start}, {end}] for tensor '{name}'"
             )));
@@ -101,8 +101,8 @@ pub fn decode_safetensors_bytes(bytes: &[u8]) -> AxiomResult<BTreeMap<String, Te
         }
         let raw = &data_base[start..end];
         let mut vals = Vec::with_capacity(expected_bytes / 4);
-        for chunk in raw.chunks_exact(4) {
-            vals.push(f32::from_le_bytes(chunk.try_into().unwrap()));
+        for &chunk in raw.as_chunks::<4>().0 {
+            vals.push(f32::from_le_bytes(chunk));
         }
         let tensor = Tensor::<Finite>::from_vec(vals, shape)?;
         out.insert(name, tensor);
