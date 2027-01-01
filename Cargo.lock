@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "axiom-autograd"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axiom-core",
  "axiom-hal",
@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axiom-autograd",
  "axiom-core",
@@ -26,11 +26,11 @@ dependencies = [
 
 [[package]]
 name = "axiom-core"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "axiom-ffi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axiom-core",
  "axiom-hal",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-hal"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axiom-core",
  "axiom-pal",
@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-ir"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axiom-core",
  "axiom-hal",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-nn"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axiom-autograd",
  "axiom-core",
@@ -67,14 +67,14 @@ dependencies = [
 
 [[package]]
 name = "axiom-pal"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axiom-core",
 ]
 
 [[package]]
 name = "axiom-tensor"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axiom-core",
  "axiom-hal",
@@ -82,7 +82,7 @@ dependencies = [
 
 [[package]]
 name = "metml-weather"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axiom-core",
 ]

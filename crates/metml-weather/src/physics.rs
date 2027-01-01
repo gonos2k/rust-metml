@@ -170,6 +170,104 @@ pub fn mass_conserving_mse_loss_and_grad(
     ))
 }
 
+/// WMO/ECMWF probabilistic ensemble forecast skill telemetry.
+#[derive(Debug, Clone, Copy)]
+pub struct EnsembleSkillReport {
+    /// 0-ULP Area-Weighted Continuous Ranked Probability Score (lower is better; reduces to MAE for `M = 1`).
+    pub crps: f64,
+    /// Area-weighted RMSE of the ensemble mean against truth.
+    pub ensemble_mean_rmse: f64,
+    /// Area-weighted square-root of mean unbiased ensemble variance (`sqrt(mean(s_i^2))`).
+    pub ensemble_spread: f64,
+    /// Well-calibrated ensemble has `spread_skill_ratio` near `1.0`.
+    pub spread_skill_ratio: f64,
+}
+
+/// Compute 0-ULP Area-Weighted Ensemble CRPS, Ensemble-Mean RMSE, and Spread-Skill Ratio.
+///
+/// For `M` ensemble members `x^{(0)}, ..., x^{(M-1)}` sorted as `x_{(0)} <= ... <= x_{(M-1)}` at cell `i`:
+/// `CRPS_i = (1/M) * sum_m |x_{(m)} - y_i| - (1/M^2) * sum_{m=0}^{M-1} (2*m + 1 - M) * x_{(m)}`.
+pub fn area_weighted_ensemble_crps_repro(
+    grid: &LatLonGrid,
+    members: &[&[f64]],
+    truth: &[f64],
+) -> AxiomResult<EnsembleSkillReport> {
+    let m_count = members.len();
+    if m_count == 0 {
+        return Err(AxiomError::InvalidArgument(
+            "ensemble verification requires at least 1 member".to_string(),
+        ));
+    }
+    let n = grid.num_cells();
+    if truth.len() != n || members.iter().any(|m| m.len() != n) {
+        return Err(AxiomError::ShapeMismatch {
+            expected: vec![m_count, grid.n_lat, grid.n_lon],
+            actual: vec![m_count, truth.len()],
+        });
+    }
+
+    let inv_m = 1.0 / (m_count as f64);
+    let inv_m2 = inv_m * inv_m;
+    let mut crps_terms = Vec::with_capacity(n);
+    let mut mse_terms = Vec::with_capacity(n);
+    let mut var_terms = Vec::with_capacity(n);
+    let mut vals = vec![0.0f64; m_count];
+
+    for i in 0..n {
+        let w = grid.cell_weights[i];
+        let y = truth[i];
+        let mut sum_x = 0.0;
+        let mut sum_abs_err = 0.0;
+        for (m, member) in members.iter().enumerate() {
+            let xm = member[i];
+            vals[m] = xm;
+            sum_x += xm;
+            sum_abs_err += (xm - y).abs();
+        }
+        vals.sort_by(|a, b| a.total_cmp(b));
+        let mut gini_half = 0.0;
+        for (rank, &x_sorted) in vals.iter().enumerate() {
+            let coeff = (2 * rank + 1) as f64 - (m_count as f64);
+            gini_half += coeff * x_sorted;
+        }
+        let crps_i = sum_abs_err * inv_m - gini_half * inv_m2;
+        crps_terms.push(w * crps_i);
+
+        let mean_x = sum_x * inv_m;
+        let mean_err = mean_x - y;
+        mse_terms.push(w * mean_err * mean_err);
+
+        if m_count > 1 {
+            let mut sq_dev = 0.0;
+            for &xm in &vals {
+                let d = xm - mean_x;
+                sq_dev += d * d;
+            }
+            var_terms.push(w * (sq_dev / ((m_count - 1) as f64)));
+        }
+    }
+
+    let crps = repro_sum_f64(&crps_terms);
+    let ensemble_mean_rmse = repro_sum_f64(&mse_terms).sqrt();
+    let ensemble_spread = if m_count > 1 {
+        repro_sum_f64(&var_terms).sqrt()
+    } else {
+        0.0
+    };
+    let spread_skill_ratio = if ensemble_mean_rmse > 1e-15 {
+        ensemble_spread / ensemble_mean_rmse
+    } else {
+        0.0
+    };
+
+    Ok(EnsembleSkillReport {
+        crps,
+        ensemble_mean_rmse,
+        ensemble_spread,
+        spread_skill_ratio,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,5 +307,20 @@ mod tests {
             .total_loss;
         let fd = (lp - lm) / (2.0 * h);
         assert!((grad[5] - fd).abs() < 1e-7, "ana={} fd={}", grad[5], fd);
+    }
+
+    #[test]
+    fn ensemble_crps_reduces_to_mae_for_single_member_and_improves_with_ensemble() {
+        let grid = LatLonGrid::gaussian(8, 16);
+        let truth = rossby_haurwitz_wave(&grid, 0.2, 4);
+        let m1: Vec<f64> = truth.iter().map(|&v| v + 0.1).collect();
+        let m2: Vec<f64> = truth.iter().map(|&v| v - 0.1).collect();
+
+        let single = area_weighted_ensemble_crps_repro(&grid, &[&m1], &truth).unwrap();
+        assert!((single.crps - 0.1).abs() < 1e-12);
+
+        let ens = area_weighted_ensemble_crps_repro(&grid, &[&m1, &m2], &truth).unwrap();
+        assert!(ens.crps < single.crps, "2-member bracketed CRPS {} < {}", ens.crps, single.crps);
+        assert!(ens.ensemble_mean_rmse < 1e-14);
     }
 }

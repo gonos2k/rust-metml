@@ -10,7 +10,10 @@ pub mod cpu;
 pub mod device;
 pub mod pool;
 
-pub use accel::{probe_cuda_live, probe_vulkan_live, CudaRuntimeInfo, VulkanRuntimeInfo};
+pub use accel::{
+    probe_cuda_live, probe_vulkan_live, CudaRuntimeInfo, VulkanPhysicalDeviceInfo,
+    VulkanRuntimeInfo,
+};
 pub use amp::{AmpController, AmpStepOutcome, GradScaler};
 pub use cpu::{
     active_simd_isa, dot_f32, matmul_f32, matmul_f32_repro, matmul_f32_scalar, rmsnorm_f32,

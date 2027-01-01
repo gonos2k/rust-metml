@@ -1,9 +1,10 @@
 #![forbid(unsafe_code)]
-//! `rust-metml` (AxiomDL v0.2.0) Layer 5 CLI:
-//! Runs live hardware discovery (AVX-512F + Vulkan/CUDA PAL bridges), typestate NaN/MaskSafe proof,
-//! Radix-Sort sparse benchmark, unified SSA Tile IR fusion + multi-target codegen,
+//! `rust-metml` (AxiomDL v0.3.0) Layer 5 CLI:
+//! Runs live hardware discovery (AVX-512F + Vulkan/CUDA PAL bridges + Vulkan Compute queue probe),
+//! typestate NaN/MaskSafe proof, Radix-Sort sparse benchmark, unified SSA Tile IR fusion + codegen,
 //! real UTF-8 Byte-Level BPE text training & serving with AxiomLM,
-//! `metml-weather` SHT / Cubed-Sphere remap / SFNO AI-Weather forecasting, and AVX-512F GEMM benchmarks.
+//! `metml-weather` SHT / Cubed-Sphere / 3D Multi-Channel SFNO / CRPS / NetCDF-3 & GRIB2 I/O,
+//! and AVX-512F GEMM & sub-byte quantization benchmarks.
 
 use axiom_autograd::{GradHealthMonitor, GradientChecker, Tape};
 use axiom_core::{repro_sum_f64, DType, Philox4x32, PrecisionPolicy};
@@ -21,8 +22,10 @@ use axiom_nn::{
 };
 use axiom_tensor::{CooMatrix, Finite, Tensor, Unchecked};
 use metml_weather::{
-    anomaly_correlation_acc_repro, area_weighted_rmse_repro, hydrostatic_balance_residual,
-    rossby_haurwitz_wave, spherical_gradient, CubedSphereGrid, LatLonGrid, SfnoForecaster,
+    anomaly_correlation_acc_repro, area_weighted_ensemble_crps_repro, area_weighted_rmse_repro,
+    decode_grib2_message, decode_netcdf3_classic, encode_grib2_message, encode_netcdf3_classic,
+    hydrostatic_balance_residual, rossby_haurwitz_wave, spherical_gradient, CubedSphereGrid,
+    Grib2Message, Grib2Packing, LatLonGrid, MultiChannelSfno, NetCdfDataset, SfnoForecaster,
     SphericalHarmonics, RD_DRY_AIR,
 };
 use std::collections::BTreeMap;
@@ -30,8 +33,8 @@ use std::time::Instant;
 
 fn main() {
     println!("==========================================================================");
-    println!("  rust-metml (AxiomDL v0.2.0) — Pure-Rust Local DL & AI-Weather Framework");
-    println!("  Zero-Dep Core | AVX-512F | 0-ULP | Unified TileIR | MetML SFNO + C99 FFI");
+    println!("  rust-metml (AxiomDL v0.3.0) — Pure-Rust Local DL & AI-Weather Framework");
+    println!("  Zero-Dep Core | AVX-512F | 0-ULP | 3D-SFNO + NetCDF/GRIB2 | C/Py/F2008");
     println!("==========================================================================\n");
 
     demo_layer0_and_layer1();
@@ -48,10 +51,25 @@ fn demo_layer0_and_layer1() {
     println!("  Host CPU     : {}", reg.cpu().name);
     println!("  Active SIMD  : {}", active_simd_isa());
     match probe_vulkan_live() {
-        Some(vk) => println!(
-            "  Vulkan Live  : loaded '{}' -> live API version {}.{}.{}",
-            vk.library_name, vk.api_major, vk.api_minor, vk.api_patch
-        ),
+        Some(vk) => {
+            println!(
+                "  Vulkan Live  : loaded '{}' -> API {}.{}.{} ({} physical ICD device(s))",
+                vk.library_name,
+                vk.api_major,
+                vk.api_minor,
+                vk.api_patch,
+                vk.physical_devices.len()
+            );
+            for dev in &vk.physical_devices {
+                println!(
+                    "    -> Vulkan Device: '{}' [{}] (compute_families={}, queues={})",
+                    dev.device_name,
+                    dev.device_type,
+                    dev.compute_queue_families,
+                    dev.total_compute_queues
+                );
+            }
+        }
         None => println!("  Vulkan Live  : not present (CPU fallback)"),
     }
     match probe_cuda_live() {
@@ -343,7 +361,9 @@ fn demo_layer4_bpe_text_llm_and_rl() {
 }
 
 fn demo_layer48_metml_weather() {
-    println!("[5/6] Layer 4.8 (metml-weather: SHT, Cubed-Sphere Remap, Physics Losses, SFNO Forecast)");
+    println!(
+        "[5/6] Layer 4.8 (metml-weather: SHT, Cubed-Sphere, 3D-SFNO, CRPS, NetCDF-3 & WMO GRIB2)"
+    );
     let grid = LatLonGrid::gaussian(16, 32);
     let sht = SphericalHarmonics::new(grid.clone(), 10);
 
@@ -383,8 +403,8 @@ fn demo_layer48_metml_weather() {
     let hydro_res = hydrostatic_balance_residual(&phi, &tv_k, &p_pa).unwrap();
     println!("  Hydrostatic  : 4-level isothermal profile balance residual = {hydro_res:.2e}");
 
-    // 4. Live SFNO AI-Weather Forecaster Training with Mass-Conserving Physics Loss
-    let mut sfno = SfnoForecaster::new(grid, 8);
+    // 4. Single-Channel & Coupled 3-Channel [Z500, T850, U850] SFNO Training + Rollout
+    let mut sfno = SfnoForecaster::new(grid.clone(), 8);
     let t0 = Instant::now();
     let first = sfno.train_step(&z500_t0, &z500_t1, &climo, 0.8, 2.0).unwrap();
     let mut last = first;
@@ -393,13 +413,97 @@ fn demo_layer48_metml_weather() {
     }
     let sfno_ms = t0.elapsed().as_secs_f64() * 1e3;
     println!(
-        "  SFNO Forecast: params={}, 80 steps in {sfno_ms:.1} ms | RMSE {:.4} -> {:.6} | ACC {:.4} -> {:.6} | mass_drift={:.2e}",
+        "  1D-SFNO      : params={}, 80 steps in {sfno_ms:.1} ms | RMSE {:.4} -> {:.6} | ACC {:.4} -> {:.6} | mass_drift={:.2e}",
         sfno.param_count(),
         first.rmse,
         last.rmse,
         first.acc,
         last.acc,
         last.loss.mass_drift_abs
+    );
+
+    let t850_t0 = rossby_haurwitz_wave(&grid, 0.3, 3);
+    let u850_t0 = rossby_haurwitz_wave(&grid, -0.2, 2);
+    let t850_t1 = rossby_haurwitz_wave(&grid, 0.5, 3);
+    let u850_t1 = rossby_haurwitz_wave(&grid, -0.05, 2);
+    let z500_coupled: Vec<f64> = z500_t1
+        .iter()
+        .zip(t850_t0.iter())
+        .map(|(&z, &t)| 0.85 * z + 0.15 * t)
+        .collect();
+    let mut x3 = Vec::with_capacity(3 * grid.num_cells());
+    x3.extend_from_slice(&z500_t0);
+    x3.extend_from_slice(&t850_t0);
+    x3.extend_from_slice(&u850_t0);
+    let mut y3 = Vec::with_capacity(3 * grid.num_cells());
+    y3.extend_from_slice(&z500_coupled);
+    y3.extend_from_slice(&t850_t1);
+    y3.extend_from_slice(&u850_t1);
+    let climo3 = vec![0.0; 3 * grid.num_cells()];
+
+    let mut mc_sfno = MultiChannelSfno::new(grid.clone(), 3, 8).unwrap();
+    let t_mc = Instant::now();
+    let mc_first = mc_sfno.train_step(&x3, &y3, &climo3, 0.8, 2.0).unwrap();
+    let mut mc_last = mc_first.clone();
+    for _ in 0..79 {
+        mc_last = mc_sfno.train_step(&x3, &y3, &climo3, 0.8, 2.0).unwrap();
+    }
+    let mc_ms = t_mc.elapsed().as_secs_f64() * 1e3;
+    let traj = mc_sfno.rollout(&x3, 4).unwrap();
+    println!(
+        "  3D-SFNO (3ch): params={}, 80 steps in {mc_ms:.1} ms | RMSE {:.4} -> {:.6} | ACC {:.4} -> {:.6} | 4-step rollout OK",
+        mc_sfno.param_count(),
+        mc_first.mean_rmse,
+        mc_last.mean_rmse,
+        mc_first.mean_acc,
+        mc_last.mean_acc
+    );
+
+    // 5. 4-Member Ensemble Probabilistic Verification (0-ULP CRPS & Spread-Skill)
+    let pred_z = &traj[0][..grid.num_cells()];
+    let m0: Vec<f64> = pred_z.iter().map(|&v| v - 0.015).collect();
+    let m1: Vec<f64> = pred_z.iter().map(|&v| v - 0.005).collect();
+    let m2: Vec<f64> = pred_z.iter().map(|&v| v + 0.005).collect();
+    let m3: Vec<f64> = pred_z.iter().map(|&v| v + 0.015).collect();
+    let ens =
+        area_weighted_ensemble_crps_repro(&grid, &[&m0, &m1, &m2, &m3], &z500_coupled).unwrap();
+    println!(
+        "  Ensemble CRPS: 4 members | 0-ULP CRPS={:.6} | ens_RMSE={:.6} | spread={:.6}",
+        ens.crps, ens.ensemble_mean_rmse, ens.ensemble_spread
+    );
+
+    // 6. Zero-Dependency NetCDF-3 Classic (`CDF\x01`) & WMO GRIB2 Binary I/O
+    let nc_ds = NetCdfDataset::from_latlon_channels(
+        &grid,
+        "kim_state",
+        "normalized",
+        &[("z500", &z500_t0), ("t850", &t850_t0), ("u850", &u850_t0)],
+    )
+    .unwrap();
+    let nc_bytes = encode_netcdf3_classic(&nc_ds).unwrap();
+    let nc_rec = decode_netcdf3_classic(&nc_bytes).unwrap();
+    let grib_msg = Grib2Message {
+        centre_id: 40, // KMA (Seoul)
+        discipline: 0,
+        parameter_category: 3,
+        parameter_number: 5,
+        pressure_level_pa: 50_000,
+        forecast_hour: 6,
+        n_lat: grid.n_lat,
+        n_lon: grid.n_lon,
+        packing: Grib2Packing::SimplePacking { bits_per_value: 16 },
+        values: z500_t0.clone(),
+    };
+    let grib_bytes = encode_grib2_message(&grib_msg).unwrap();
+    let grib_rec = decode_grib2_message(&grib_bytes).unwrap();
+    let grib_rmse = area_weighted_rmse_repro(&grid, &grib_rec.values, &z500_t0).unwrap();
+    println!(
+        "  Met I/O      : NetCDF-3 ({} B, {} vars, lossless={}) | KMA GRIB2 16-bit ({} B, {:.2}x vs f64, RMSE={grib_rmse:.2e})",
+        nc_bytes.len(),
+        nc_rec.variables.len(),
+        nc_rec.variable("kim_state").unwrap().data == nc_ds.variable("kim_state").unwrap().data,
+        grib_bytes.len(),
+        ((z500_t0.len() * 8) as f64) / (grib_bytes.len() as f64)
     );
     println!();
 }

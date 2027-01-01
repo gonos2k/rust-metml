@@ -1,3 +1,7 @@
 /target/
 *.safetensors
+*.mod
+*.nc
+*.grib2
+__pycache__/
 .DS_Store
