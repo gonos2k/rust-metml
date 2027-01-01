@@ -8,6 +8,7 @@ description = "rust-metml Layer 5: End-to-End MetML Weather Forecaster, BPE Text
 
 [dependencies]
 axiom-core = { path = "../axiom-core" }
+axiom-pal = { path = "../axiom-pal" }
 axiom-hal = { path = "../axiom-hal" }
 axiom-tensor = { path = "../axiom-tensor" }
 axiom-ir = { path = "../axiom-ir" }

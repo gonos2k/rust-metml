@@ -2,7 +2,7 @@
 //! `rust-metml` (AxiomDL v0.3.0) Layer 5 CLI:
 //! Runs live hardware discovery (AVX-512F + Vulkan/CUDA PAL bridges + Vulkan Compute queue probe),
 //! typestate NaN/MaskSafe proof, Radix-Sort sparse benchmark, unified SSA Tile IR fusion + codegen,
-//! real UTF-8 Byte-Level BPE text training & serving with AxiomLM,
+//! real UTF-8 Byte-Level BPE text training & serving with MetLM,
 //! `metml-weather` SHT / Cubed-Sphere / 3D Multi-Channel SFNO / CRPS / NetCDF-3 & GRIB2 I/O,
 //! and AVX-512F GEMM & sub-byte quantization benchmarks.
 
@@ -17,7 +17,7 @@ use axiom_ir::{
     TileSchedule,
 };
 use axiom_nn::{
-    cosine_lr, grpo_step, AdamW, AxiomLm, AxiomLmConfig, BpeTokenizer, GrpoConfig, LoRAAdapter,
+    cosine_lr, grpo_step, AdamW, MetLm, MetLmConfig, BpeTokenizer, GrpoConfig, LoRAAdapter,
     PagedKvCache, QuantScheme, QuantizedLinear, RadixPrefixCache,
 };
 use axiom_tensor::{CooMatrix, Finite, Tensor, Unchecked};
@@ -29,12 +29,37 @@ use metml_weather::{
     SphericalHarmonics, RD_DRY_AIR,
 };
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Instant;
 
+pub mod use_cases;
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(pos) = args.iter().position(|a| a == "--export-cases-md") {
+        let out_path = args
+            .get(pos + 1)
+            .map(String::as_str)
+            .unwrap_or("docs/USE_CASES_100.md");
+        let ok = use_cases::export_use_cases_markdown(Path::new(out_path))
+            .expect("failed to write USE_CASES_100.md");
+        println!("Exported 100 use-case problems to '{out_path}' (all_passed={ok})");
+        if !ok {
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--cases" || a == "--use-cases") {
+        let filter = args.get(pos + 1).map(String::as_str);
+        if !use_cases::print_use_case_suite(filter, true) {
+            std::process::exit(1);
+        }
+        return;
+    }
+
     println!("==========================================================================");
-    println!("  rust-metml (AxiomDL v0.3.0) — Pure-Rust Local DL & AI-Weather Framework");
-    println!("  Zero-Dep Core | AVX-512F | 0-ULP | 3D-SFNO + NetCDF/GRIB2 | C/Py/F2008");
+    println!("  rust-metml (MetML v0.4.0) — Pure-Rust Local DL & AI-Weather Framework");
+    println!("  Zero-Dep Core | AVX-512F | 0-ULP | 3D-SFNO + Frontier DL | 100 Use Cases");
     println!("==========================================================================\n");
 
     demo_layer0_and_layer1();
@@ -43,6 +68,10 @@ fn main() {
     demo_layer4_bpe_text_llm_and_rl();
     demo_layer48_metml_weather();
     run_benchmarks();
+    println!();
+    if !use_cases::print_use_case_suite(None, false) {
+        std::process::exit(1);
+    }
 }
 
 fn demo_layer0_and_layer1() {
@@ -242,7 +271,7 @@ fn demo_layer3_unified_ssa_tile_ir() {
 }
 
 fn demo_layer4_bpe_text_llm_and_rl() {
-    println!("[4/6] Layer 4 (Autograd Check -> Byte-Level BPE Text AxiomLM -> Safetensors -> GRPO)");
+    println!("[4/6] Layer 4 (Autograd Check -> Byte-Level BPE Text MetLM -> Safetensors -> GRPO)");
 
     let x_chk = vec![0.4f32, -0.3, 0.6, -0.2, 0.5, -0.1, 0.2, 0.3];
     let w_chk = vec![1.0f32, 1.1, 0.9, 1.05];
@@ -278,7 +307,7 @@ fn demo_layer4_bpe_text_llm_and_rl() {
         tokens.len()
     );
 
-    let cfg = AxiomLmConfig {
+    let cfg = MetLmConfig {
         vocab_size: tokenizer.vocab_size(),
         d_model: 48,
         n_layers: 2,
@@ -288,7 +317,7 @@ fn demo_layer4_bpe_text_llm_and_rl() {
         max_seq_len: 64,
         rms_eps: 1e-5,
     };
-    let mut model = AxiomLm::new(cfg, 2027);
+    let mut model = MetLm::new(cfg, 2027);
     let mut optim = AdamW::new(&model.param_sizes(), 2e-2, 0.01);
     let mut monitor = GradHealthMonitor::new();
     let inputs = &tokens[..tokens.len() - 1];
@@ -310,14 +339,14 @@ fn demo_layer4_bpe_text_llm_and_rl() {
     }
     let train_ms = t0.elapsed().as_secs_f64() * 1e3;
     println!(
-        "  BPE AxiomLM  : params={}, {steps} steps in {train_ms:.1} ms | loss {first_loss:.4} -> {final_loss:.4}",
+        "  BPE MetLM  : params={}, {steps} steps in {train_ms:.1} ms | loss {first_loss:.4} -> {final_loss:.4}",
         model.param_count()
     );
 
     // Zero-pickle Safetensors roundtrip + PagedKV/RadixCache text generation
     let ckpt_path = std::env::temp_dir().join("metml_bpe_lm.safetensors");
     model.save_checkpoint(&ckpt_path).unwrap();
-    let mut reloaded = AxiomLm::new(cfg, 9999);
+    let mut reloaded = MetLm::new(cfg, 9999);
     reloaded.load_checkpoint(&ckpt_path).unwrap();
     let _ = std::fs::remove_file(&ckpt_path);
 
