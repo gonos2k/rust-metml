@@ -5,17 +5,17 @@ title rust-metml (AxiomDL v0.3) — Strict 10-Crate Pure-Rust DL + Operational M
 skinparam componentStyle rectangle
 skinparam packageStyle folder
 
-package "Layer 5: Applications, Benchmarks & Polyglot NWP FFI" {
-  [axiom-cli\n(3D-SFNO Weather, NetCDF/GRIB2, BPE LLM,\nAVX-512F & Sub-Byte Quant Benchmarks)] as CLI
+package "Layer 5: Applications, 100-Problem Suite, Benchmarks & Polyglot NWP FFI" {
+  [axiom-cli\n(100 Use Cases: Atmos Science P001-P055 &\nFrontier DL P056-P100, AVX-512/Quant Benchmarks)] as CLI
   [axiom-ffi\n(Isolated C99 ABI v0.3 + PanicFirewall\nfor C99 / Python ctypes / KIM Fortran 2008)] as FFI
 }
 
 package "Layer 4.8: Meteorology & Differentiable Physics AI (#![forbid(unsafe_code)])" {
-  [metml-weather\n(Spherical Harmonics SHT, Cubed-Sphere <-> LatLon,\n0-ULP RMSE/ACC/Ensemble CRPS, Mass/Hydrostatic Loss,\n1D & 3D MultiChannelSfno, NetCDF-3 & WMO GRIB2 I/O)] as MET
+  [metml-weather\n(Thermo/CAPE/Microphysics, Synoptic Dynamics/PV,\n3D-Var/OI/EnKF/CRPS, SHT & KIM Cubed-Sphere,\n1D & 3D MultiChannelSfno, NetCDF-3 & WMO GRIB2)] as MET
 }
 
-package "Layer 4: Differentiable Modeling & Local LLM (#![forbid(unsafe_code)])" {
-  [axiom-nn\n(BPE Tokenizer, QuantLinear, RoPE/YaRN,\nGQA Attention, SwiGLU, PagedKV/RadixCache,\nAdamW, Muon, LoRA, GRPO, AxiomLm)] as NN
+package "Layer 4: Differentiable Modeling, Frontier DL & Local LLM (#![forbid(unsafe_code)])" {
+  [axiom-nn\n(MLA, AuxFreeMoE, Mamba-2 SSM, GatedDeltaNet,\nDiffAttn, Titans, RectifiedFlow, DiT AdaLN-Zero,\nKAN, GraphMesh, PatchViT, SpecDecode, DPO/SimPO/GRPO,\nBPE, QuantLinear, PagedKV/Radix, AdamW/Muon, MetLm)] as NN
   [axiom-autograd\n(Reverse Tape VJP, Forward Dual JVP,\nRichardson GradCheck, GradHealth)] as AD
 }
 
@@ -42,6 +42,7 @@ CLI --> AD
 CLI --> IR
 CLI --> TENSOR
 CLI --> HAL
+CLI --> PAL
 CLI --> CORE
 
 FFI --> MET

@@ -108,7 +108,9 @@ impl SfnoForecaster {
             grad_skip += g * xi;
             x_energy += xi * xi;
         }
-        self.skip_w -= (lr * 0.25) * grad_skip / (x_energy / (x_t.len() as f64) + 1e-4);
+        let skip_damp = 1.0 + lambda_mass;
+        self.skip_w -=
+            (lr * 0.25) * grad_skip / ((x_energy / (x_t.len() as f64) + 1e-4) * skip_damp);
 
         // Spectral energy preconditioning (mirrors Adam/SFNO mode-wise conditioning for l^-3 spectra)
         for idx in 0..self.w_re.len() {
@@ -319,12 +321,13 @@ impl MultiChannelSfno {
             chan_energy[ci] = xs.iter().map(|v| v * v).sum::<f64>() / (n_cells as f64) + 1e-4;
         }
         let total_spatial_energy: f64 = chan_energy.iter().sum();
+        let skip_damp = 1.0 + lambda_mass;
         for co in 0..c {
             let gp = &grad_preds[co];
             for ci in 0..c {
                 let xs = &x_t[ci * n_cells..(ci + 1) * n_cells];
                 let g_v: f64 = gp.iter().zip(xs.iter()).map(|(&g, &x)| g * x).sum();
-                self.v_skip[co * c + ci] -= (lr * 0.2) * g_v / total_spatial_energy;
+                self.v_skip[co * c + ci] -= (lr * 0.2) * g_v / (total_spatial_energy * skip_damp);
             }
         }
 

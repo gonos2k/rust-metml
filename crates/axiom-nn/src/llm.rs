@@ -1,4 +1,4 @@
-//! Complete trainable & inferable Decoder-Only Transformer (`AxiomLm`) with GQA, RMSNorm, SwiGLU,
+//! Complete trainable & inferable Decoder-Only Transformer (`MetLm`) with GQA, RMSNorm, SwiGLU,
 //! Safetensors checkpointing, and Paged KV Cache generation.
 
 use crate::kv_cache::{KvBlockId, PagedKvCache};
@@ -11,9 +11,9 @@ use axiom_tensor::{load_safetensors, save_safetensors, Finite, Tensor};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Architecture hyperparameters for `AxiomLm`.
+/// Architecture hyperparameters for `MetLm` (Meteorological & Scientific Local Language Model).
 #[derive(Debug, Clone, Copy)]
-pub struct AxiomLmConfig {
+pub struct MetLmConfig {
     pub vocab_size: usize,
     pub d_model: usize,
     pub n_layers: usize,
@@ -23,6 +23,9 @@ pub struct AxiomLmConfig {
     pub max_seq_len: usize,
     pub rms_eps: f32,
 }
+
+/// Backward-compatible alias for `MetLmConfig`.
+pub type AxiomLmConfig = MetLmConfig;
 
 #[derive(Debug, Clone)]
 struct BlockParams {
@@ -37,10 +40,10 @@ struct BlockParams {
     w_down: Vec<f32>,    // [ffn_dim, d_model]
 }
 
-/// Complete Pure-Rust Decoder-Only Language Model (LLaMA/Qwen-3 style: Pre-RMSNorm + GQA + SwiGLU).
+/// Complete Pure-Rust Decoder-Only Language Model (`MetLm`: Pre-RMSNorm + GQA + RoPE/YaRN + SwiGLU).
 #[derive(Debug, Clone)]
-pub struct AxiomLm {
-    pub cfg: AxiomLmConfig,
+pub struct MetLm {
+    pub cfg: MetLmConfig,
     tok_emb: Vec<f32>, // [vocab_size, d_model]
     blocks: Vec<BlockParams>,
     final_norm: Vec<f32>, // [d_model]
@@ -48,8 +51,11 @@ pub struct AxiomLm {
     rope: RopeTable,
 }
 
-impl AxiomLm {
-    pub fn new(cfg: AxiomLmConfig, seed: u64) -> Self {
+/// Backward-compatible alias for `MetLm`.
+pub type AxiomLm = MetLm;
+
+impl MetLm {
+    pub fn new(cfg: MetLmConfig, seed: u64) -> Self {
         assert_eq!(cfg.d_model % cfg.n_heads, 0);
         assert_eq!(cfg.n_heads % cfg.n_kv_heads, 0);
         let head_dim = cfg.d_model / cfg.n_heads;

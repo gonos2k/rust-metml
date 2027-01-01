@@ -1,8 +1,8 @@
-# `rust-metml` (AxiomDL v0.3) — Pure-Rust Local Deep Learning & AI-Weather Framework
+# `rust-metml` (AxiomDL v0.4) — Pure-Rust Local Deep Learning & AI-Weather Framework
 
 Repository: <https://github.com/gonos2k/rust-metml>
 
-**`rust-metml` (AxiomDL v0.3)** is a zero-external-dependency (core) pure-Rust deep learning and meteorological AI framework inspired by [SynOP](https://github.com/synop-rs/SynOP) (`arca.live/b/aihomelab/194080365`), evolved with strict layer containment, **AVX-512F + AVX2+FMA** runtime SIMD dispatch, **0-ULP Double-Double** deterministic numerics, 4-state phantom typestate safety, a unified SSA + `TileSchedule` multi-target compiler, a dedicated **`metml-weather`** operational domain engine (SHT, KIM-compatible Cubed-Sphere remapping, 0-ULP RMSE/ACC/Ensemble CRPS, physics conservation losses, 1D & 3D **Multi-Channel SFNO**, zero-dep **NetCDF-3 Classic** & **WMO GRIB2** binary codecs), and a Panic-Firewalled **C99 / Python `ctypes` / Fortran 2008 `iso_c_binding` FFI** layer.
+**`rust-metml` (AxiomDL v0.4)** is a zero-external-dependency (core) pure-Rust deep learning and meteorological AI framework inspired by [SynOP](https://github.com/synop-rs/SynOP) (`arca.live/b/aihomelab/194080365`), evolved with strict layer containment, **AVX-512F + AVX2+FMA** runtime SIMD dispatch, **0-ULP Double-Double** deterministic numerics, 4-state phantom typestate safety, a unified SSA + `TileSchedule` multi-target compiler, **Frontier 2025–2027 Deep Learning** (`MlaAttention`, `AuxFreeMoE`, `SelectiveSsm` Mamba-2, `GatedDeltaNet`, `DiffAttention`, `TitansNeuralMemory`, `RectifiedFlowMatcher`, `DiTBlockAdaLnZero`, `KanSplineLayer`, `GraphMeshLayer`, `PatchEmbed2D`, Speculative Decoding, `DPO`/`SimPO`/`GRPO`, `Muon`), a comprehensive **`metml-weather`** atmospheric science & AI-weather engine, a **100-Problem Executable Use-Case Suite (`P001`–`P100`)**, and a Panic-Firewalled **C99 / Python `ctypes` / Fortran 2008 `iso_c_binding` FFI** layer.
 
 ## Workspace Layout (10 Strictly Layered Crates)
 
@@ -14,31 +14,28 @@ Repository: <https://github.com/gonos2k/rust-metml>
 | **L2** | `axiom-tensor` | `#![forbid(unsafe_code)]` | Zero-copy strided `Tensor<S>`, 4-state typestate (`Unchecked` -> `Finite` -> `MaskSafe` -> `Normalized`), O(nnz) LSD Radix-Sort `CooMatrix -> CsrMatrix`, pure-Rust Safetensors v1 I/O |
 | **L3** | `axiom-ir` | `#![forbid(unsafe_code)]` | SSA `IrGraph`, CSE + operator fusion (`FusedMatMulAddSiLU`, `FusedResidualRmsNorm`, `FusedSwiGLU`) + DCE, interval-coloring `MemoryPlan`, unified `TileSchedule` CPU executor + CUDA/WGSL/Metal/HIP codegen |
 | **L4** | `axiom-autograd` | `#![forbid(unsafe_code)]` | Reverse-mode `Tape` VJP + Forward-mode `Dual` JVP + 4th-order Richardson `GradientChecker` + Welford `GradHealthMonitor` |
-| **L4.5** | `axiom-nn` | `#![forbid(unsafe_code)]` | **Byte-Level BPE Tokenizer**, RoPE+YaRN, `QuantizedLinear` (`FP8`/`MXFP4`/`NF4`), `PagedKvCache` + `RadixPrefixCache`, `AdamW` & `Muon` (Newton-Schulz), `LoRAAdapter`, `GRPO`, trainable/inferable `AxiomLm` |
-| **L4.8** | `metml-weather` | `#![forbid(unsafe_code)]` | Gaussian `LatLonGrid`, 0-ULP WMO RMSE/ACC/Ensemble CRPS, KIM 6-face `CubedSphereGrid`, orthonormal Real **SHT**, mass/hydrostatic physics losses, 1D & 3D **`MultiChannelSfno`**, zero-dep **NetCDF-3 Classic (`CDF\x01`)** & **WMO GRIB2** codecs |
+| **L4.5** | `axiom-nn` | `#![forbid(unsafe_code)]` | **Frontier DL** (`MlaAttention`, `AuxFreeMoE`, `SelectiveSsm`, `GatedDeltaNet`, `DiffAttn`, `Titans`, `RectifiedFlow`, `DiT AdaLN-Zero`, `KAN`, `GraphMesh`, `PatchEmbed2D`, SpecDecode, `DPO`/`SimPO`/`GRPO`), BPE, RoPE+YaRN, `QuantizedLinear`, `PagedKvCache` + `RadixPrefixCache`, `AdamW` & `Muon`, `LoRA`, `MetLm` |
+| **L4.8** | `metml-weather` | `#![forbid(unsafe_code)]` | Atmospheric Thermo (`CAPE`/`CIN`/`LCL`/`WetBulb`/Kessler/EBM/Planck/Radar/Plume), Synoptic Dynamics (Geostrophic/Thermal/Gradient wind, Vorticity, Ertel PV, Eady, Ekman, Semi-Lagrangian), Assimilation (`OI`/`Kalman`/`EnKF`/Huber QC/Brier/CSI/CRPS), SHT, KIM `CubedSphereGrid`, 1D & 3D **`MultiChannelSfno`**, **NetCDF-3 Classic** & **WMO GRIB2** |
 | **L5** | `axiom-ffi` | Isolated C99 ABI | Panic-Firewalled `libaxiom_ffi.so` (`0x00000300`), C99 [include/axiom_metml.h](include/axiom_metml.h), Python [python/metml.py](python/metml.py), and Fortran 2008 [fortran/axiom_metml_mod.f90](fortran/axiom_metml_mod.f90) |
-| **L5** | `axiom-cli` | `#![forbid(unsafe_code)]` | End-to-end showcase (PAL/HAL, Typestate, Radix Sparse, TileIR, BPE Text AxiomLM, 3D-SFNO + NetCDF/GRIB2 + CRPS, AVX-512F & Quantization Benchmarks) |
+| **L5** | `axiom-cli` | `#![forbid(unsafe_code)]` | End-to-end showcase, benchmarks, and **100 Executable Use Cases (`--cases`)** documented in [docs/USE_CASES_100.md](docs/USE_CASES_100.md) |
 
 ## Quick Start
 
 ```bash
-# 1. Verify strict 10-crate architecture contracts (acyclic layers, zero external deps, unsafe firewall, docs/PlantUML/FFI sync)
+# 1. Verify strict 10-crate architecture contracts
 python3 scripts/verify_architecture.py
 
-# 2. Lint with zero warnings across all 10 crates
+# 2. Lint with zero warnings & run all unit, physics, frontier DL, and 100-problem tests
 cargo clippy --workspace --all-targets -- -D warnings
-
-# 3. Run all unit, autograd Richardson, NetCDF-3/GRIB2, CRPS, and 3D-SFNO physics tests in release mode
 cargo test --workspace --release
 
-# 4. Build C99 FFI cdylib and verify Python ctypes, C99 (gcc), and Fortran 2008 (gfortran) NWP interop
-cargo build --release -p axiom-ffi
-python3 python/metml.py
-gcc -std=c99 -O2 -Wall -Wextra -Werror c_tests/test_c99_bridge.c -Ltarget/release -laxiom_ffi -Wl,-rpath,"$PWD/target/release" -lm -o target/release/test_c99_bridge && ./target/release/test_c99_bridge
-gfortran -std=f2008 -O2 -Wall -Werror -Jtarget/release fortran/axiom_metml_mod.f90 fortran/test_kim_bridge.f90 -Ltarget/release -laxiom_ffi -Wl,-rpath,"$PWD/target/release" -o target/release/test_kim_bridge && ./target/release/test_kim_bridge
+# 3. Run all 100 Atmospheric Science & Frontier Deep Learning use-case problems (or filter by keyword/ID)
+cargo run --release -p axiom-cli -- --cases
+cargo run --release -p axiom-cli -- --cases 대기열역학
+cargo run --release -p axiom-cli -- --cases 프론티어
 
-# 5. Run full end-to-end demo & AVX-512F / Quantization benchmarks
-cargo run --release -p axiom-cli
+# 4. Build C99 FFI cdylib and verify Python ctypes, C99 (gcc), and Fortran 2008 (gfortran) NWP interop
+cargo build --release -p axiom-ffi && python3 python/metml.py
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and `docs/architecture/*.puml` for PlantUML blueprints and the SynOP evolution matrix.
+See [docs/USE_CASES_100.md](docs/USE_CASES_100.md) for the full 100-problem catalog and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for PlantUML blueprints.

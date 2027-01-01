@@ -55,5 +55,7 @@ jobs:
             -o target/release/test_kim_bridge
           ./target/release/test_kim_bridge
 
-      - name: 8. End-to-End CLI Showcase Smoke Run
-        run: cargo run --release -p axiom-cli
+      - name: 8. End-to-End CLI Showcase & 100-Problem Use-Case Suite
+        run: |
+          cargo run --release -p axiom-cli
+          cargo run --release -p axiom-cli -- --cases

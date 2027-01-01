@@ -4,16 +4,32 @@
 //! - Gaussian & Lat-Lon grids, 0-ULP Area-Weighted RMSE, Anomaly Correlation (ACC), & Ensemble CRPS
 //! - Equiangular Cubed-Sphere (6 faces, KIM-compatible) <-> Lat-Lon remapping
 //! - Orthonormal Real Spherical Harmonics Transform (SHT) & Spherical Laplacian
-//! - Spherical Stencil operators & Differentiable Mass/Hydrostatic Conservation Losses
+//! - Atmospheric thermodynamics, CAPE/CIN, LCL, Wet-Bulb, Kessler microphysics, EBM, Planck, Radar, Plume
+//! - Synoptic dynamics (Coriolis, Geostrophic/Thermal/Gradient wind, Vorticity, Ertel PV, Eady, Ekman, Semi-Lagrangian)
+//! - Data Assimilation & WMO Verification (Optimal Interpolation, Kalman/EnKF, Huber QC, Brier/BSS, POD/FAR/CSI/ETS)
 //! - Trainable Single- & Multi-Channel 3D Spherical Fourier Neural Operators (`SfnoForecaster`, `MultiChannelSfno`)
 //! - Zero-dependency NetCDF-3 Classic (`CDF\x01`) & WMO FM-92 GRIB2 binary codecs
 
+pub mod assimilation;
+pub mod dynamics;
 pub mod grid;
 pub mod io;
 pub mod physics;
 pub mod sfno;
 pub mod sht;
+pub mod thermo;
 
+pub use assimilation::{
+    brier_and_skill_score_repro, contingency_verification, enkf_scalar_update,
+    kalman_filter_1d_cycle, optimal_interpolation_1d, quality_control_huber, ContingencyScores,
+};
+pub use dynamics::{
+    coriolis_and_beta, eady_baroclinic_growth_and_deformation_radius, ekman_spiral_and_pumping,
+    ertel_potential_vorticity_pvu, geostrophic_wind, gradient_wind_speed,
+    kinematic_omega_from_divergence, rossby_phase_speed_and_stationary_k,
+    semi_lagrangian_periodic_1d, spherical_relative_vorticity, thermal_wind_shear,
+    EARTH_OMEGA_RAD_S,
+};
 pub use grid::{
     anomaly_correlation_acc_repro, area_weighted_rmse_repro, gauss_legendre_quadrature,
     CubedSphereGrid, LatLonGrid, EARTH_RADIUS_M,
@@ -30,3 +46,12 @@ pub use physics::{
 };
 pub use sfno::{MultiChannelSfno, MultiChannelSfnoMetrics, SfnoForecaster, SfnoStepMetrics};
 pub use sht::{SpectralField, SphericalHarmonics};
+pub use thermo::{
+    brunt_vaisala_freq_sq, compute_cape_cin_repro, dewpoint_from_vapor_pressure_k,
+    equivalent_potential_temperature_k, gaussian_plume_concentration, hypsometric_thickness_m,
+    kessler_warm_rain_tendency, lifting_condensation_level, moist_adiabatic_lapse_rate,
+    planck_brightness_temperature_k, potential_temperature_k, radar_dbz_to_rain_rate_mmhr,
+    saturation_mixing_ratio, saturation_vapor_pressure_pa, virtual_temperature_k,
+    wet_bulb_temperature_k, zero_dim_ebm_equilibrium_temp_k, CP_DRY_AIR, DRY_ADIABATIC_LAPSE_RATE,
+    EPSILON_RD_RV, GRAVITY_G, LV_VAPORIZATION, P0_REF_PA, RV_WATER_VAPOR, STEFAN_BOLTZMANN,
+};
