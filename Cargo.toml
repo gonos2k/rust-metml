@@ -1,0 +1,30 @@
+[workspace]
+members = [
+    "crates/axiom-core",
+    "crates/axiom-pal",
+    "crates/axiom-hal",
+    "crates/axiom-tensor",
+    "crates/axiom-ir",
+    "crates/axiom-autograd",
+    "crates/axiom-nn",
+    "crates/axiom-cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

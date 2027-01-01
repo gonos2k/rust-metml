@@ -1,0 +1,16 @@
+[package]
+name = "axiom-nn"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "AxiomDL Layer 4.5: RoPE/YaRN, QuantizedLinear, PagedKV/RadixCache, AdamW/Muon, LoRA, GRPO, and AxiomLM"
+
+[dependencies]
+axiom-core = { path = "../axiom-core" }
+axiom-hal = { path = "../axiom-hal" }
+axiom-tensor = { path = "../axiom-tensor" }
+axiom-autograd = { path = "../axiom-autograd" }
+
+[lints]
+workspace = true

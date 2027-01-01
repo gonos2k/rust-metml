@@ -1,0 +1,61 @@
+@startuml axiomdl_layers
+!theme plain
+title AxiomDL — Strict 5-Layer Zero-Bloat Architecture
+
+skinparam componentStyle rectangle
+skinparam packageStyle folder
+
+package "Layer 5: Application & Benchmarks" {
+  [axiom-cli\n(LLM Demo, Benchmarks,\nHardware Probe, Inspector)] as CLI
+}
+
+package "Layer 4: Differentiable Modeling & Post-Training (#![forbid(unsafe_code)])" {
+  [axiom-nn\n(Linear, QuantLinear, RoPE/YaRN,\nGQA FlashAttn, SwiGLU, PagedKV,\nRadixCache, AdamW, Muon, LoRA, GRPO)] as NN
+  [axiom-autograd\n(Reverse Tape VJP, Forward Dual JVP,\nRichardson GradCheck, GradHealth)] as AD
+}
+
+package "Layer 3: Unified SSA + Tile/Swizzle Compiler (#![forbid(unsafe_code)])" {
+  [axiom-ir\n(SSA Graph, DCE/CSE/Fusion,\nLifetime Planner, TileSchedule,\nCodegen: CPU/CUDA/WGSL/MSL/HIP)] as IR
+}
+
+package "Layer 2: Typestate Dense/Sparse Tensor & Zero-Pickle I/O (#![forbid(unsafe_code)])" {
+  [axiom-tensor\n(Tensor<Unchecked|Finite|MaskSafe|Normalized>,\nZero-Copy Strided Views,\nRadix-Sort COO/CSR/BSR,\nSafetensors v1 & GGUF-lite)] as TENSOR
+}
+
+package "Layer 1: Multi-Hardware HAL & Memory/AMP" {
+  [axiom-hal\n(CpuBackend AVX2+FMA+Threads,\nDynamic CUDA/ROCm/Metal/Vulkan/TPU Probe,\nSlab MemoryPool, AMP GradScaler)] as HAL
+}
+
+package "Layer 0: Substrate & OS Firewall" {
+  [axiom-pal\n(Isolated unsafe OS Firewall:\ndlopen/dlsym/dlclose, ForkEpoch,\nNUMA/HugePage, CPUID)] as PAL
+  [axiom-core\n(#![forbid(unsafe_code)]:\nFP8/MXFP4/NF4/BitPacked DTypes,\nPhilox4x32-10 RNG,\n0-ULP DoubleDouble/ReproSum,\nMutability & Precision Guards)] as CORE
+}
+
+CLI --> NN
+CLI --> AD
+CLI --> IR
+CLI --> TENSOR
+CLI --> HAL
+CLI --> CORE
+
+NN --> AD
+NN --> TENSOR
+NN --> HAL
+NN --> CORE
+
+AD --> TENSOR
+AD --> HAL
+AD --> CORE
+
+IR --> TENSOR
+IR --> HAL
+IR --> CORE
+
+TENSOR --> HAL
+TENSOR --> CORE
+
+HAL --> PAL
+HAL --> CORE
+
+PAL --> CORE
+@enduml

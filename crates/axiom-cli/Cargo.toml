@@ -1,0 +1,18 @@
+[package]
+name = "axiom-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "AxiomDL Layer 5: End-to-End Local LLM Demo, Multi-Target Codegen Showcase, and Hardware Benchmarks"
+
+[dependencies]
+axiom-core = { path = "../axiom-core" }
+axiom-hal = { path = "../axiom-hal" }
+axiom-tensor = { path = "../axiom-tensor" }
+axiom-ir = { path = "../axiom-ir" }
+axiom-autograd = { path = "../axiom-autograd" }
+axiom-nn = { path = "../axiom-nn" }
+
+[lints]
+workspace = true

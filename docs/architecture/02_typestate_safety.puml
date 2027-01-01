@@ -1,0 +1,24 @@
+@startuml axiomdl_typestate_and_ir
+!theme plain
+title AxiomDL — Phantom Typestate Safety & Unified SSA Tile Compilation
+
+state "Tensor<Unchecked>" as Unchecked : Raw memory / external I/O\nMay contain NaN or Inf
+state "Tensor<Finite>" as Finite : Zero NaN / Zero Inf proven\nSafe for GEMM, RMSNorm, Loss
+state "Tensor<MaskSafe>" as MaskSafe : Finite or -Inf on masked lanes\n>=1 finite element per softmax row
+state "Tensor<Normalized>" as Normalized : Finite in [0, 1], row sum = 1\nGuaranteed valid probability distribution
+
+[*] --> Unchecked : from_slice / load_safetensors
+Unchecked --> Finite : ensure_finite() [O(N) check]
+Unchecked --> MaskSafe : ensure_mask_safe()
+Finite --> Finite : matmul / add / rmsnorm / silu\n(closed under finite arithmetic)
+Finite --> MaskSafe : apply_causal_mask()\napply_additive_mask()
+MaskSafe --> Normalized : softmax_mask_safe()\n(online max-subtract, zero NaN)
+Normalized --> Finite : cast_finite() / matmul_v()
+
+note right of Finite
+  Zero-byte PhantomData<S>:
+  0 runtime overhead once validated;
+  prevents NaN/Inf & broken attention
+  masks at compile time.
+end note
+@enduml
