@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify-and-test:
+    name: Architecture Guard, Clippy, Rust Tests & Polyglot FFI
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain (clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install gfortran for Fortran 2008 KIM FFI test
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gfortran
+
+      - name: 1. Architecture Contract Guard (10 crates, zero external deps, unsafe firewall, docs sync)
+        run: python3 scripts/verify_architecture.py
+
+      - name: 2. Cargo Clippy (zero warnings across workspace)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: 3. Workspace Release Unit & Physics Tests
+        run: cargo test --workspace --release
+
+      - name: 4. Build C99 FFI Shared Library (libaxiom_ffi.so)
+        run: cargo build --release -p axiom-ffi
+
+      - name: 5. Verify Python 3 ctypes FFI Bridge (NetCDF-3 & 3D-SFNO)
+        run: python3 python/metml.py
+
+      - name: 6. Verify Strict C99 Header & FFI Bridge (gcc)
+        run: |
+          gcc -std=c99 -O2 -Wall -Wextra -Werror c_tests/test_c99_bridge.c \
+            -Ltarget/release -laxiom_ffi -Wl,-rpath,"$PWD/target/release" -lm \
+            -o target/release/test_c99_bridge
+          ./target/release/test_c99_bridge
+
+      - name: 7. Verify Fortran 2008 iso_c_binding KIM Bridge (gfortran)
+        run: |
+          gfortran -std=f2008 -O2 -Wall -Werror -Jtarget/release \
+            fortran/axiom_metml_mod.f90 fortran/test_kim_bridge.f90 \
+            -Ltarget/release -laxiom_ffi -Wl,-rpath,"$PWD/target/release" \
+            -o target/release/test_kim_bridge
+          ./target/release/test_kim_bridge
+
+      - name: 8. End-to-End CLI Showcase Smoke Run
+        run: cargo run --release -p axiom-cli

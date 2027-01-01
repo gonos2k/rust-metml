@@ -111,7 +111,7 @@ def check_unsafe_boundaries(errors: list[str]) -> None:
             )
 
 
-def check_plantuml_blueprints(errors: list[str]) -> None:
+def check_plantuml_and_docs_sync(errors: list[str]) -> None:
     arch_dir = ROOT / "docs" / "architecture"
     pumls = sorted(arch_dir.glob("*.puml"))
     if len(pumls) < 3:
@@ -122,12 +122,31 @@ def check_plantuml_blueprints(errors: list[str]) -> None:
         if crate not in combined:
             errors.append(f"Crate '{crate}' is missing from PlantUML architecture blueprints")
 
+    arch_md = ROOT / "docs" / "ARCHITECTURE.md"
+    if not arch_md.exists():
+        errors.append("Missing docs/ARCHITECTURE.md")
+    else:
+        md_text = arch_md.read_text(encoding="utf-8")
+        for crate in LAYER_RANK:
+            if crate not in md_text:
+                errors.append(f"Crate '{crate}' is missing from docs/ARCHITECTURE.md")
+
+    for required_rel in (
+        "include/axiom_metml.h",
+        "python/metml.py",
+        "fortran/axiom_metml_mod.f90",
+        "c_tests/test_c99_bridge.c",
+        ".github/workflows/ci.yml",
+    ):
+        if not (ROOT / required_rel).exists():
+            errors.append(f"Missing required polyglot FFI / CI artifact: {required_rel}")
+
 
 def main() -> int:
     errors: list[str] = []
     check_cargo_deps(errors)
     check_unsafe_boundaries(errors)
-    check_plantuml_blueprints(errors)
+    check_plantuml_and_docs_sync(errors)
     if errors:
         print("rust-metml Architecture Contract Guard FAILED:")
         for e in errors:
@@ -136,7 +155,7 @@ def main() -> int:
     print(
         f"rust-metml Architecture Contract Guard PASSED "
         f"({len(LAYER_RANK)} crates, {len(FORBID_UNSAFE_CRATES)} forbid(unsafe_code), "
-        f"{len(ALLOWED_UNSAFE_PATHS)} isolated unsafe files)."
+        f"{len(ALLOWED_UNSAFE_PATHS)} isolated unsafe files, docs & polyglot FFI synced)."
     )
     return 0
 

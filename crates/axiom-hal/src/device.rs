@@ -167,6 +167,30 @@ impl DeviceRegistry {
                     let sym_ok = lib.raw_symbol(entry_sym).is_ok();
                     if sym_ok {
                         let id = devices.len();
+                        let dev_name = if *backend == BackendKind::Vulkan {
+                            if let Some(vk) = crate::accel::probe_vulkan_live() {
+                                if let Some(first) = vk.physical_devices.first() {
+                                    format!(
+                                        "Vulkan {}.{}.{} [{} ({}, {} compute queues)]",
+                                        vk.api_major,
+                                        vk.api_minor,
+                                        vk.api_patch,
+                                        first.device_name,
+                                        first.device_type,
+                                        first.total_compute_queues
+                                    )
+                                } else {
+                                    format!(
+                                        "Vulkan {}.{}.{} Loader (0 physical ICD devices)",
+                                        vk.api_major, vk.api_minor, vk.api_patch
+                                    )
+                                }
+                            } else {
+                                format!("{backend} Accelerator (dynamic PAL)")
+                            }
+                        } else {
+                            format!("{backend} Accelerator (dynamic PAL)")
+                        };
                         probe_notes.push(format!(
                             "{backend}: dynamically loaded '{}' & resolved '{entry_sym}'",
                             lib.name()
@@ -174,7 +198,7 @@ impl DeviceRegistry {
                         devices.push(DeviceInfo {
                             id,
                             backend: *backend,
-                            name: format!("{backend} Accelerator (dynamic PAL)"),
+                            name: dev_name,
                             driver_library: Some(lib.name().to_string()),
                             capabilities: *caps,
                             fork_stamp,

@@ -1,0 +1,82 @@
+! Fortran 2008 `iso_c_binding` interface module for `rust-metml` (`libaxiom_ffi` v0.3).
+! Designed for zero-copy integration with operational Fortran NWP models (e.g., KIM, WRF, MPAS).
+module axiom_metml_mod
+  use, intrinsic :: iso_c_binding
+  implicit none
+  public
+
+  integer(c_int32_t), parameter :: AXIOM_ABI_VERSION_0_3 = int(z'00000300', c_int32_t)
+  integer(c_int32_t), parameter :: AXIOM_OK              = 0_c_int32_t
+  integer(c_int32_t), parameter :: AXIOM_ERR_INVALID_ARG = -1_c_int32_t
+  integer(c_int32_t), parameter :: AXIOM_ERR_NON_FINITE  = -2_c_int32_t
+  integer(c_int32_t), parameter :: AXIOM_ERR_IO          = -3_c_int32_t
+  integer(c_int32_t), parameter :: AXIOM_ERR_PANIC       = -99_c_int32_t
+
+  interface
+    function axiom_abi_version() bind(C, name="axiom_abi_version") result(ver)
+      import :: c_int32_t
+      integer(c_int32_t) :: ver
+    end function axiom_abi_version
+
+    function axiom_repro_sum_f64(ptr, len, out_sum) bind(C, name="axiom_repro_sum_f64") result(rc)
+      import :: c_double, c_size_t, c_int32_t
+      real(c_double), intent(in)      :: ptr(*)
+      integer(c_size_t), value        :: len
+      real(c_double), intent(out)     :: out_sum
+      integer(c_int32_t)              :: rc
+    end function axiom_repro_sum_f64
+
+    function axiom_weather_area_rmse_repro(n_lat, n_lon, pred, truth, out_rmse) &
+        bind(C, name="axiom_weather_area_rmse_repro") result(rc)
+      import :: c_double, c_size_t, c_int32_t
+      integer(c_size_t), value    :: n_lat, n_lon
+      real(c_double), intent(in)  :: pred(*), truth(*)
+      real(c_double), intent(out) :: out_rmse
+      integer(c_int32_t)          :: rc
+    end function axiom_weather_area_rmse_repro
+
+    function axiom_weather_acc_repro(n_lat, n_lon, pred, truth, climatology, out_acc) &
+        bind(C, name="axiom_weather_acc_repro") result(rc)
+      import :: c_double, c_size_t, c_int32_t
+      integer(c_size_t), value    :: n_lat, n_lon
+      real(c_double), intent(in)  :: pred(*), truth(*), climatology(*)
+      real(c_double), intent(out) :: out_acc
+      integer(c_int32_t)          :: rc
+    end function axiom_weather_acc_repro
+
+    function axiom_weather_sht_roundtrip_err(n_lat, n_lon, l_max, out_max_err) &
+        bind(C, name="axiom_weather_sht_roundtrip_err") result(rc)
+      import :: c_double, c_size_t, c_int32_t
+      integer(c_size_t), value    :: n_lat, n_lon, l_max
+      real(c_double), intent(out) :: out_max_err
+      integer(c_int32_t)          :: rc
+    end function axiom_weather_sht_roundtrip_err
+
+    function axiom_weather_netcdf_write_f64(path, var_name, units, n_channels, n_lat, n_lon, data) &
+        bind(C, name="axiom_weather_netcdf_write_f64") result(rc)
+      import :: c_char, c_double, c_size_t, c_int32_t
+      character(kind=c_char), intent(in) :: path(*), var_name(*), units(*)
+      integer(c_size_t), value           :: n_channels, n_lat, n_lon
+      real(c_double), intent(in)         :: data(*)
+      integer(c_int32_t)                 :: rc
+    end function axiom_weather_netcdf_write_f64
+
+    function axiom_weather_netcdf_read_f64(path, var_name, expected_len, out_data) &
+        bind(C, name="axiom_weather_netcdf_read_f64") result(rc)
+      import :: c_char, c_double, c_size_t, c_int32_t
+      character(kind=c_char), intent(in) :: path(*), var_name(*)
+      integer(c_size_t), value           :: expected_len
+      real(c_double), intent(out)        :: out_data(*)
+      integer(c_int32_t)                 :: rc
+    end function axiom_weather_netcdf_read_f64
+
+    function axiom_weather_multichannel_sfno_demo( &
+        n_channels, n_lat, n_lon, l_max, steps, out_initial_rmse, out_final_rmse, out_final_acc) &
+        bind(C, name="axiom_weather_multichannel_sfno_demo") result(rc)
+      import :: c_double, c_size_t, c_int32_t
+      integer(c_size_t), value    :: n_channels, n_lat, n_lon, l_max, steps
+      real(c_double), intent(out) :: out_initial_rmse, out_final_rmse, out_final_acc
+      integer(c_int32_t)          :: rc
+    end function axiom_weather_multichannel_sfno_demo
+  end interface
+end module axiom_metml_mod
