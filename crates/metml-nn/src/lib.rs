@@ -11,7 +11,9 @@
 //!   `DiTBlockAdaLnZero`, `KanSplineLayer`, `GraphMeshLayer`, `PatchEmbed2D`, `speculative_verify_step`
 //! - Complete trainable/inferable `MetLm` decoder-only Transformer
 
+pub mod classical_ml;
 pub mod frontier;
+pub mod frontier_v7;
 pub mod heuristics_dl;
 pub mod kv_cache;
 pub mod llm;
@@ -20,10 +22,24 @@ pub mod quant;
 pub mod rope;
 pub mod tokenizer;
 
+pub use classical_ml::{
+    conformal_prediction_quantile, dbscan_cluster, gbdt_fit_predict_1d, gmm_em_1d,
+    hmm_forward_and_viterbi, kernel_ridge_regression_rbf, kmeans_plusplus,
+    pagerank_power_iteration, particle_filter_smc_1d, rts_kalman_smoother_1d,
+    spectral_clustering_2way, svm_rbf_smo_train, hmc_sample_1d, Gmm1DOutcome, HmmOutcome,
+    KMeansOutcome, KrrRbfConfig, LinearSsm1D, SvmRbfModel,
+};
 pub use frontier::{
     differential_attention, dpo_loss_and_grad, simpo_loss, speculative_verify_step, AuxFreeMoE,
     DiTBlockAdaLnZero, GatedDeltaNet, GraphMeshLayer, KanSplineLayer, MlaAttention, PatchEmbed2D,
     RectifiedFlowMatcher, SelectiveSsm, TitansNeuralMemory,
+};
+pub use frontier_v7::{
+    dp_sgd_clipped_noisy_step, exact_shapley_values, flash_attention_tiled_forward,
+    gae_advantages_and_returns, infonce_symmetric_loss_and_grad, integrated_gradients,
+    neural_ode_rk4_integrate, ppo_clipped_surrogate_loss, sinkhorn_optimal_transport,
+    slstm_stabilized_scan, tabular_q_learning_grid, DpSgdConfig, FlashAttnConfig, QGridConfig,
+    QGridOutcome, SinkhornOutcome,
 };
 pub use heuristics_dl::{
     adaptive_speculative_draft_len_heuristic, early_exit_entropy_decision,

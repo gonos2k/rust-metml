@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "metml-autograd"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "metml-core",
  "metml-hal",
@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "metml-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "metml-autograd",
  "metml-core",
@@ -27,11 +27,11 @@ dependencies = [
 
 [[package]]
 name = "metml-core"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "metml-ffi"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "metml-core",
  "metml-hal",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "metml-hal"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "metml-core",
  "metml-pal",
@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "metml-ir"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "metml-core",
  "metml-hal",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "metml-nn"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "metml-autograd",
  "metml-core",
@@ -67,14 +67,14 @@ dependencies = [
 
 [[package]]
 name = "metml-pal"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "metml-core",
 ]
 
 [[package]]
 name = "metml-tensor"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "metml-core",
  "metml-hal",
@@ -82,7 +82,8 @@ dependencies = [
 
 [[package]]
 name = "metml-weather"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "metml-core",
+ "metml-tensor",
 ]
