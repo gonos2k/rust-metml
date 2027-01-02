@@ -1,7 +1,15 @@
 //! Real Orthonormal Spherical Harmonics Transform (SHT) on Gaussian grids (SFNO / FourCastNet v2 core).
+//!
+//! Hardened against:
+//! - Nyquist `m = n_lon / 2` cosine aliasing/energy doubling (`l_max <= (n_lon - 1) / 2`)
+//! - High-wavenumber ($T170$–$T511+$) Associated Legendre underflow near the poles via
+//!   Holmes & Featherstone (2002) $10^{250}$ dynamic exponent rescaling.
 
 use crate::grid::{LatLonGrid, EARTH_RADIUS_M};
 use core::f64::consts::PI;
+
+const HF_SCALE_UP: f64 = 1.0e250;
+const HF_SCALE_DOWN: f64 = 1.0e-250;
 
 /// Triangular-truncation real spectral coefficients `(l <= l_max, 0 <= m <= l)`.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +41,13 @@ impl SpectralField {
         }
     }
 
+    /// Enforce the exact real-field constraint that all zonal `m = 0` modes have zero imaginary part.
+    pub fn enforce_real_m0(&mut self) {
+        for l in 0..=self.l_max {
+            self.sin_coeff[Self::mode_idx(l, 0)] = 0.0;
+        }
+    }
+
     /// Apply exact spherical Laplacian `-l*(l+1) / R^2` in spectral space.
     pub fn apply_spherical_laplacian(&self) -> Self {
         let inv_r2 = 1.0 / (EARTH_RADIUS_M * EARTH_RADIUS_M);
@@ -42,7 +57,7 @@ impl SpectralField {
             for m in 0..=l {
                 let idx = Self::mode_idx(l, m);
                 out.cos_coeff[idx] *= factor;
-                out.sin_coeff[idx] *= factor;
+                out.sin_coeff[idx] = if m == 0 { 0.0 } else { out.sin_coeff[idx] * factor };
             }
         }
         out
@@ -55,7 +70,8 @@ impl SpectralField {
             let mut sum = 0.0;
             for m in 0..=l {
                 let idx = Self::mode_idx(l, m);
-                sum += self.cos_coeff[idx].powi(2) + self.sin_coeff[idx].powi(2);
+                let s = if m == 0 { 0.0 } else { self.sin_coeff[idx] };
+                sum += self.cos_coeff[idx].powi(2) + s * s;
             }
             *slot = sum;
         }
@@ -79,7 +95,11 @@ pub struct SphericalHarmonics {
 
 impl SphericalHarmonics {
     pub fn new(grid: LatLonGrid, l_max: usize) -> Self {
-        let l_max = l_max.min(grid.n_lat.saturating_sub(1)).min(grid.n_lon / 2);
+        // Strict Nyquist anti-aliasing bound: `2 * l_max + 1 <= n_lon` -> `l_max <= (n_lon - 1) / 2`
+        // prevents the `m = n_lon / 2` Nyquist mode where `sin(m * lon_j) == 0` and `cos^2` doubles energy.
+        let l_max = l_max
+            .min(grid.n_lat.saturating_sub(1))
+            .min(grid.n_lon.saturating_sub(1) / 2);
         let n_modes = SpectralField::num_modes(l_max);
         let mut p_bar = vec![0.0f64; grid.n_lat * n_modes];
 
@@ -131,8 +151,6 @@ impl SphericalHarmonics {
                     ac += row[j] * cm[j];
                     as_ += row[j] * sm[j];
                 }
-                // Real orthonormal spherical basis normalization:
-                // m = 0: 1/sqrt(2*pi), m > 0: 1/sqrt(pi)
                 let norm = if m == 0 {
                     dlon / (2.0 * PI).sqrt()
                 } else {
@@ -155,7 +173,9 @@ impl SphericalHarmonics {
                     let idx = SpectralField::mode_idx(l, m);
                     let wp = w * p_row[idx];
                     spec.cos_coeff[idx] += wp * fc_row[m];
-                    spec.sin_coeff[idx] += wp * fs_row[m];
+                    if m > 0 {
+                        spec.sin_coeff[idx] += wp * fs_row[m];
+                    }
                 }
             }
         }
@@ -182,7 +202,9 @@ impl SphericalHarmonics {
                     let idx = SpectralField::mode_idx(l, m);
                     let p = p_row[idx];
                     fc[m] += p * spec.cos_coeff[idx];
-                    fs[m] += p * spec.sin_coeff[idx];
+                    if m > 0 {
+                        fs[m] += p * spec.sin_coeff[idx];
+                    }
                 }
             }
             let out_row = &mut out[i * n_lon..(i + 1) * n_lon];
@@ -201,37 +223,65 @@ impl SphericalHarmonics {
     }
 }
 
-/// Stable 3-term recurrence for orthonormal Associated Legendre Polynomials `P_bar_l^m(mu)`:
-/// `integral_{-1}^1 [P_bar_l^m(mu)]^2 dmu = 1`.
+#[inline]
+fn unscale_hf(val: f64, scales: u32) -> f64 {
+    match scales {
+        0 => val,
+        1 => val * HF_SCALE_DOWN,
+        _ => 0.0,
+    }
+}
+
+/// Holmes & Featherstone (2002) underflow-protected 3-term recurrence for orthonormal Associated
+/// Legendre Polynomials `P_bar_l^m(mu)` satisfying `integral_{-1}^1 [P_bar_l^m(mu)]^2 dmu = 1`
+/// even at high spectral truncations ($T170$–$T511+$) near the Gaussian polar rings.
 fn compute_orthonormal_legendre_row(mu: f64, l_max: usize, out: &mut [f64]) {
     let sin_th = (1.0 - mu * mu).max(0.0).sqrt();
-    // P_bar_0^0 = 1 / sqrt(2)
-    out[SpectralField::mode_idx(0, 0)] = core::f64::consts::FRAC_1_SQRT_2;
 
-    // Sectoral recurrence: P_bar_m^m = sqrt((2m+1)/(2m)) * sin(theta) * P_bar_{m-1}^{m-1}
-    for m in 1..=l_max {
-        let prev = out[SpectralField::mode_idx(m - 1, m - 1)];
-        let fac = ((2.0 * m as f64 + 1.0) / (2.0 * m as f64)).sqrt();
-        out[SpectralField::mode_idx(m, m)] = fac * sin_th * prev;
-    }
+    let mut pmm_scaled = core::f64::consts::FRAC_1_SQRT_2;
+    let mut pmm_scales: u32 = 0;
 
-    // Sub-diagonal & upward recurrence for each order m
     for m in 0..=l_max {
-        if m < l_max {
-            let pmm = out[SpectralField::mode_idx(m, m)];
-            let fac = (2.0 * m as f64 + 3.0).sqrt();
-            out[SpectralField::mode_idx(m + 1, m)] = fac * mu * pmm;
+        if m > 0 {
+            let fac = ((2.0 * m as f64 + 1.0) / (2.0 * m as f64)).sqrt();
+            pmm_scaled *= fac * sin_th;
+            if pmm_scaled != 0.0 && pmm_scaled.abs() < HF_SCALE_DOWN {
+                pmm_scaled *= HF_SCALE_UP;
+                pmm_scales += 1;
+            }
         }
-        for l in (m + 2)..=l_max {
-            let lf = l as f64;
+
+        let mut cur_scales = pmm_scales;
+        let mut p_prev2 = pmm_scaled;
+        out[SpectralField::mode_idx(m, m)] = unscale_hf(p_prev2, cur_scales);
+
+        if m < l_max {
+            let fac = (2.0 * m as f64 + 3.0).sqrt();
+            let mut p_prev1 = fac * mu * p_prev2;
+            if cur_scales > 0 && p_prev1.abs() >= HF_SCALE_UP {
+                p_prev1 *= HF_SCALE_DOWN;
+                p_prev2 *= HF_SCALE_DOWN;
+                cur_scales -= 1;
+            }
+            out[SpectralField::mode_idx(m + 1, m)] = unscale_hf(p_prev1, cur_scales);
+
             let mf = m as f64;
-            let a = ((4.0 * lf * lf - 1.0) / (lf * lf - mf * mf)).sqrt();
-            let b = ((2.0 * lf + 1.0) * ((lf - 1.0).powi(2) - mf * mf)
-                / ((2.0 * lf - 3.0) * (lf * lf - mf * mf)))
-            .sqrt();
-            let p_l1 = out[SpectralField::mode_idx(l - 1, m)];
-            let p_l2 = out[SpectralField::mode_idx(l - 2, m)];
-            out[SpectralField::mode_idx(l, m)] = a * mu * p_l1 - b * p_l2;
+            for l in (m + 2)..=l_max {
+                let lf = l as f64;
+                let a = ((4.0 * lf * lf - 1.0) / (lf * lf - mf * mf)).sqrt();
+                let b = ((2.0 * lf + 1.0) * ((lf - 1.0).powi(2) - mf * mf)
+                    / ((2.0 * lf - 3.0) * (lf * lf - mf * mf)))
+                .sqrt();
+                let mut p_curr = a * mu * p_prev1 - b * p_prev2;
+                if cur_scales > 0 && p_curr.abs() >= HF_SCALE_UP {
+                    p_curr *= HF_SCALE_DOWN;
+                    p_prev1 *= HF_SCALE_DOWN;
+                    cur_scales -= 1;
+                }
+                out[SpectralField::mode_idx(l, m)] = unscale_hf(p_curr, cur_scales);
+                p_prev2 = p_prev1;
+                p_prev1 = p_curr;
+            }
         }
     }
 }
@@ -241,16 +291,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sht_roundtrips_bandlimited_spherical_harmonic_to_machine_precision() {
+    fn sht_roundtrips_bandlimited_field_and_guards_nyquist_mode() {
         let grid = LatLonGrid::gaussian(16, 32);
-        let sht = SphericalHarmonics::new(grid, 10);
+        // Requesting l_max = 16 (= n_lon / 2 Nyquist) must clamp cleanly to 15 = (32 - 1) / 2!
+        let sht = SphericalHarmonics::new(grid, 16);
+        assert_eq!(sht.l_max, 15);
 
-        // Synthesize pure band-limited spectral field (l <= 6)
-        let mut spec_true = SpectralField::zeros(10);
+        let mut spec_true = SpectralField::zeros(sht.l_max);
         spec_true.cos_coeff[SpectralField::mode_idx(0, 0)] = 2.5;
         spec_true.cos_coeff[SpectralField::mode_idx(3, 2)] = -1.2;
         spec_true.sin_coeff[SpectralField::mode_idx(4, 4)] = 0.85;
-        spec_true.cos_coeff[SpectralField::mode_idx(6, 1)] = 0.4;
+        spec_true.cos_coeff[SpectralField::mode_idx(15, 15)] = 0.4;
+        spec_true.sin_coeff[SpectralField::mode_idx(15, 15)] = -0.3;
 
         let phys = sht.inverse(&spec_true);
         let spec_rec = sht.forward(&phys);
@@ -263,5 +315,27 @@ mod tests {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f64, f64::max);
         assert!(max_err < 1e-12, "SHT roundtrip max_err={max_err:.3e}");
+    }
+
+    #[test]
+    fn holmes_featherstone_prevents_t220_high_order_legendre_underflow() {
+        // At l_max = 220 on a 224-lat Gaussian grid, near-polar sin(theta) ~ 0.01, so sin^200(theta) ~ 1e-400
+        // underflows naive IEEE-754 f64 to 0.0. Verify Gauss-Legendre orthonormality integral = 1.0!
+        let grid = LatLonGrid::gaussian(224, 16);
+        let l_max = 220usize;
+        let n_modes = SpectralField::num_modes(l_max);
+        let target_idx = SpectralField::mode_idx(220, 200);
+        let mut row = vec![0.0f64; n_modes];
+        let mut integral = 0.0f64;
+        for (i, &mu) in grid.sin_lat.iter().enumerate() {
+            compute_orthonormal_legendre_row(mu, l_max, &mut row);
+            let p = row[target_idx];
+            assert!(p.is_finite());
+            integral += grid.gauss_weights[i] * p * p;
+        }
+        assert!(
+            (integral - 1.0).abs() < 1e-10,
+            "T220 (l=220, m=200) Legendre norm integral={integral} (expected 1.0)"
+        );
     }
 }

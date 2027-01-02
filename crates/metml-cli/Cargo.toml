@@ -1,0 +1,20 @@
+[package]
+name = "metml-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "rust-metml Layer 5: End-to-End MetML Weather Forecaster, BPE Text LLM, TileIR Codegen, and AVX-512 Benchmarks"
+
+[dependencies]
+metml-core = { path = "../metml-core" }
+metml-pal = { path = "../metml-pal" }
+metml-hal = { path = "../metml-hal" }
+metml-tensor = { path = "../metml-tensor" }
+metml-ir = { path = "../metml-ir" }
+metml-autograd = { path = "../metml-autograd" }
+metml-nn = { path = "../metml-nn" }
+metml-weather = { path = "../metml-weather" }
+
+[lints]
+workspace = true

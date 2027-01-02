@@ -8,7 +8,8 @@
 extern "C" {
 #endif
 
-#define AXIOM_ABI_VERSION_0_3 0x00000300u
+#define AXIOM_ABI_VERSION     0x00000600u
+#define AXIOM_ABI_VERSION_0_6 0x00000600u
 
 #define AXIOM_OK              0
 #define AXIOM_ERR_INVALID_ARG (-1)

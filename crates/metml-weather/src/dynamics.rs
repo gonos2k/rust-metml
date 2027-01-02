@@ -6,7 +6,7 @@
 use crate::grid::{LatLonGrid, EARTH_RADIUS_M};
 use crate::physics::{spherical_divergence, spherical_gradient, RD_DRY_AIR};
 use crate::thermo::GRAVITY_G;
-use axiom_core::{AxiomError, AxiomResult};
+use metml_core::{AxiomError, AxiomResult};
 use core::f64::consts::TAU;
 
 /// Sidereal Earth rotation rate `Omega` in `rad / s`.
@@ -69,25 +69,27 @@ pub fn thermal_wind_shear(
     Ok((du, dv))
 }
 
-/// Gradient wind speed `V_gr` (`m/s`) for curved flow of signed trajectory radius `r_m` (`r > 0` cyclonic,
-/// `r < 0` anticyclonic in Northern Hemisphere `f > 0`) given geostrophic wind speed `vg_ms > 0`:
-/// solves `V^2 / R_t + f V - f V_g = 0`.
+/// Gradient wind speed `V_gr` (`m/s`) for curved flow of signed trajectory radius `signed_radius_m`
+/// (`> 0` cyclonic curvature, `< 0` anticyclonic curvature in either hemisphere, `|f| >= 1e-7`)
+/// given geostrophic wind speed `vg_ms >= 0`: solves `V^2 / R_cyc + |f| V - |f| V_g = 0`.
 pub fn gradient_wind_speed(f_coriolis: f64, vg_ms: f64, signed_radius_m: f64) -> AxiomResult<f64> {
-    if f_coriolis <= 0.0 || vg_ms < 0.0 || signed_radius_m.abs() < 1.0 {
+    let f_abs = f_coriolis.abs();
+    if !f_abs.is_finite() || f_abs < 1e-7 || vg_ms < 0.0 || signed_radius_m.abs() < 1.0 {
         return Err(AxiomError::InvalidArgument(
-            "requires NH f > 0, vg >= 0, and |radius| >= 1 m".to_string(),
+            "requires |f| >= 1e-7, vg >= 0, and |radius| >= 1 m".to_string(),
         ));
     }
-    let disc = (f_coriolis * f_coriolis) + (4.0 * f_coriolis * vg_ms) / signed_radius_m;
+    let disc = (f_abs * f_abs) + (4.0 * f_abs * vg_ms) / signed_radius_m;
     if disc < 0.0 {
         return Err(AxiomError::InvalidArgument(
             "super-gradient anticyclonic limit exceeded (no balanced gradient wind)".to_string(),
         ));
     }
-    Ok(0.5 * signed_radius_m * (-f_coriolis + disc.sqrt()))
+    Ok(0.5 * signed_radius_m * (-f_abs + disc.sqrt()))
 }
 
-/// Spherical vertical component of relative vorticity `zeta = (1/(R cos phi)) * (dv/dlon - d(u cos phi)/dlat)` in `s^-1`.
+/// Spherical vertical component of relative vorticity `zeta = (1/(R cos phi)) * (dv/dlon - d(u cos phi)/dlat)` in `s^-1`,
+/// using 2nd-order non-uniform 3-point Lagrange latitude differentiation on Gaussian grids.
 pub fn spherical_relative_vorticity(
     grid: &LatLonGrid,
     u: &[f64],
@@ -103,19 +105,28 @@ pub fn spherical_relative_vorticity(
     let mut zeta = vec![0.0f64; grid.num_cells()];
     for i in 0..grid.n_lat {
         let cos_lat = grid.lat_rad[i].cos().max(1e-4);
-        let i_prev = i.saturating_sub(1);
-        let i_next = (i + 1).min(grid.n_lat - 1);
-        let dlat = (grid.lat_rad[i_next] - grid.lat_rad[i_prev]).max(1e-8);
-        let cos_prev = grid.lat_rad[i_prev].cos();
-        let cos_next = grid.lat_rad[i_next].cos();
-
         for j in 0..grid.n_lon {
             let j_prev = (j + grid.n_lon - 1) % grid.n_lon;
             let j_next = (j + 1) % grid.n_lon;
             let dv_dlon = (v[i * grid.n_lon + j_next] - v[i * grid.n_lon + j_prev]) / (2.0 * dlon);
-            let ducos_dlat = (u[i_next * grid.n_lon + j] * cos_next
-                - u[i_prev * grid.n_lon + j] * cos_prev)
-                / dlat;
+
+            let ducos_dlat = if grid.n_lat >= 3 && i > 0 && i + 1 < grid.n_lat {
+                let hm = (grid.lat_rad[i] - grid.lat_rad[i - 1]).max(1e-12);
+                let hp = (grid.lat_rad[i + 1] - grid.lat_rad[i]).max(1e-12);
+                let fm = u[(i - 1) * grid.n_lon + j] * grid.lat_rad[i - 1].cos();
+                let f0 = u[i * grid.n_lon + j] * grid.lat_rad[i].cos();
+                let fp = u[(i + 1) * grid.n_lon + j] * grid.lat_rad[i + 1].cos();
+                (-hp / (hm * (hm + hp))) * fm
+                    + ((hp - hm) / (hm * hp)) * f0
+                    + (hm / (hp * (hm + hp))) * fp
+            } else {
+                let i_prev = i.saturating_sub(1);
+                let i_next = (i + 1).min(grid.n_lat - 1);
+                let dlat = (grid.lat_rad[i_next] - grid.lat_rad[i_prev]).max(1e-8);
+                (u[i_next * grid.n_lon + j] * grid.lat_rad[i_next].cos()
+                    - u[i_prev * grid.n_lon + j] * grid.lat_rad[i_prev].cos())
+                    / dlat
+            };
             zeta[i * grid.n_lon + j] = (dv_dlon - ducos_dlat) / (EARTH_RADIUS_M * cos_lat);
         }
     }
@@ -193,7 +204,8 @@ pub fn eady_baroclinic_growth_and_deformation_radius(
 }
 
 /// Ekman boundary-layer wind `(u(z), v(z))` at height `z_m` for geostrophic wind `(ug_ms, 0)`
-/// and eddy viscosity `k_m_m2s`, plus Ekman pumping vertical velocity `w_E = zeta_g * delta_E / 2` (`m/s`).
+/// and eddy viscosity `k_m_m2s` (supporting both NH `f > 0` and SH `f < 0`),
+/// plus Ekman pumping vertical velocity `w_E = sign(f) * zeta_g * delta_E / 2` (`m/s`).
 pub fn ekman_spiral_and_pumping(
     ug_ms: f64,
     f_coriolis: f64,
@@ -201,17 +213,19 @@ pub fn ekman_spiral_and_pumping(
     z_m: f64,
     geostrophic_vorticity_s1: f64,
 ) -> AxiomResult<(f64, f64, f64)> {
-    if f_coriolis <= 0.0 || eddy_viscosity_m2s <= 0.0 {
+    let f_abs = f_coriolis.abs();
+    if !f_abs.is_finite() || f_abs < 1e-7 || eddy_viscosity_m2s <= 0.0 || z_m < 0.0 {
         return Err(AxiomError::InvalidArgument(
-            "requires f > 0 and eddy viscosity K_m > 0".to_string(),
+            "requires |f| >= 1e-7, eddy viscosity K_m > 0, and z_m >= 0".to_string(),
         ));
     }
-    let delta_e = (2.0 * eddy_viscosity_m2s / f_coriolis).sqrt();
+    let sgn = f_coriolis.signum();
+    let delta_e = (2.0 * eddy_viscosity_m2s / f_abs).sqrt();
     let gamma = z_m / delta_e;
     let exp_g = (-gamma).exp();
     let u = ug_ms * (1.0 - exp_g * gamma.cos());
-    let v = ug_ms * (exp_g * gamma.sin());
-    let w_ekman = 0.5 * delta_e * geostrophic_vorticity_s1;
+    let v = sgn * ug_ms * (exp_g * gamma.sin());
+    let w_ekman = 0.5 * sgn * delta_e * geostrophic_vorticity_s1;
     Ok((u, v, w_ekman))
 }
 

@@ -1,20 +1,20 @@
 [workspace]
 members = [
-    "crates/axiom-core",
-    "crates/axiom-pal",
-    "crates/axiom-hal",
-    "crates/axiom-tensor",
-    "crates/axiom-ir",
-    "crates/axiom-autograd",
-    "crates/axiom-nn",
+    "crates/metml-core",
+    "crates/metml-pal",
+    "crates/metml-hal",
+    "crates/metml-tensor",
+    "crates/metml-ir",
+    "crates/metml-autograd",
+    "crates/metml-nn",
     "crates/metml-weather",
-    "crates/axiom-ffi",
-    "crates/axiom-cli",
+    "crates/metml-ffi",
+    "crates/metml-cli",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"

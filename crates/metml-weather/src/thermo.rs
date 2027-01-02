@@ -2,7 +2,7 @@
 //! and air-quality dispersion primitives (`#![forbid(unsafe_code)]`, 0-ULP reproducible reductions).
 
 use crate::physics::RD_DRY_AIR;
-use axiom_core::{repro_sum_f64, AxiomError, AxiomResult};
+use metml_core::{repro_sum_f64, AxiomError, AxiomResult};
 use core::f64::consts::PI;
 
 /// Specific heat of dry air at constant pressure `c_p` in `J / (kg * K)`.
@@ -126,7 +126,11 @@ pub fn moist_adiabatic_lapse_rate(temp_k: f64, pressure_pa: f64) -> AxiomResult<
 }
 
 /// Convective Available Potential Energy (`CAPE >= 0`, `J/kg`) and Convective Inhibition (`CIN <= 0`, `J/kg`)
-/// integrated with 0-ULP `repro_sum_f64` over a vertical sounding `(z_m, pressure_pa, env_temp_k, env_mixing_ratio)`.
+/// integrated with 106-bit `repro_sum_f64` over a vertical sounding `(z_m, pressure_pa, env_temp_k, env_mixing_ratio)`.
+///
+/// Uses `<= 20 m` RK2 (midpoint) pseudoadiabatic parcel sub-stepping with log-linear environmental
+/// pressure interpolation and locates the true Level of Free Convection (`z_LFC`) at the upward
+/// zero-crossing above any low-level capping inversion (fixing the shallow superadiabatic `buoy[0] > 0 -> CIN = 0` bug).
 pub fn compute_cape_cin_repro(
     z_m: &[f64],
     pressure_pa: &[f64],
@@ -145,6 +149,26 @@ pub fn compute_cape_cin_repro(
             "sounding arrays must have equal length >= 3".to_string(),
         ));
     }
+    for k in 0..n {
+        if !z_m[k].is_finite()
+            || !pressure_pa[k].is_finite()
+            || pressure_pa[k] <= 0.0
+            || !env_temp_k[k].is_finite()
+            || env_temp_k[k] <= 100.0
+            || !env_mixing_ratio[k].is_finite()
+            || env_mixing_ratio[k] < 0.0
+        {
+            return Err(AxiomError::InvalidArgument(
+                "invalid thermodynamic value in vertical sounding".to_string(),
+            ));
+        }
+        if k > 0 && (z_m[k] <= z_m[k - 1] || pressure_pa[k] >= pressure_pa[k - 1]) {
+            return Err(AxiomError::InvalidArgument(
+                "z_m must be strictly increasing and pressure_pa strictly decreasing".to_string(),
+            ));
+        }
+    }
+
     let (_, _, z_lcl_agl) = lifting_condensation_level(
         parcel_surface_temp_k,
         parcel_surface_dewpoint_k,
@@ -152,57 +176,156 @@ pub fn compute_cape_cin_repro(
     )?;
     let z_lcl = z_m[0] + z_lcl_agl;
     let e0 = saturation_vapor_pressure_pa(parcel_surface_dewpoint_k);
+    if pressure_pa[0] <= e0 {
+        return Err(AxiomError::InvalidArgument(
+            "surface pressure must exceed parcel vapor pressure".to_string(),
+        ));
+    }
     let r0 = EPSILON_RD_RV * e0 / (pressure_pa[0] - e0);
 
-    let mut parcel_t = vec![0.0f64; n];
-    let mut parcel_r = vec![0.0f64; n];
-    parcel_t[0] = parcel_surface_temp_k;
-    parcel_r[0] = r0;
+    // Build fine `<= 20 m` sub-stepped vertical mesh incorporating exact `z_lcl` if inside column
+    const MAX_DZ_M: f64 = 20.0;
+    let mut z_fine = Vec::with_capacity(((z_m[n - 1] - z_m[0]) / MAX_DZ_M) as usize + n + 4);
+    let mut p_fine = Vec::new();
+    let mut te_fine = Vec::new();
+    let mut re_fine = Vec::new();
+
+    z_fine.push(z_m[0]);
+    p_fine.push(pressure_pa[0]);
+    te_fine.push(env_temp_k[0]);
+    re_fine.push(env_mixing_ratio[0]);
 
     for k in 1..n {
-        let dz = z_m[k] - z_m[k - 1];
-        if dz <= 0.0 {
-            return Err(AxiomError::InvalidArgument(
-                "z_m must be strictly increasing".to_string(),
-            ));
+        let z0 = z_m[k - 1];
+        let z1 = z_m[k];
+        let lnp0 = pressure_pa[k - 1].ln();
+        let lnp1 = pressure_pa[k].ln();
+        let mut knots = vec![z0];
+        if z_lcl > z0 + 1e-6 && z_lcl < z1 - 1e-6 {
+            knots.push(z_lcl);
         }
-        if z_m[k] <= z_lcl {
-            parcel_t[k] = parcel_t[k - 1] - DRY_ADIABATIC_LAPSE_RATE * dz;
-            parcel_r[k] = r0;
-        } else if z_m[k - 1] < z_lcl {
-            let dz_dry = z_lcl - z_m[k - 1];
-            let t_at_lcl = parcel_t[k - 1] - DRY_ADIABATIC_LAPSE_RATE * dz_dry;
-            let dz_moist = z_m[k] - z_lcl;
-            let gm = moist_adiabatic_lapse_rate(t_at_lcl, 0.5 * (pressure_pa[k - 1] + pressure_pa[k]))?;
-            parcel_t[k] = t_at_lcl - gm * dz_moist;
-            parcel_r[k] = saturation_mixing_ratio(parcel_t[k], pressure_pa[k])?.min(r0);
+        knots.push(z1);
+
+        for seg in knots.windows(2) {
+            let (za, zb) = (seg[0], seg[1]);
+            let steps = (((zb - za) / MAX_DZ_M).ceil() as usize).max(1);
+            for s in 1..=steps {
+                let z = za + (zb - za) * (s as f64) / (steps as f64);
+                let frac = ((z - z0) / (z1 - z0)).clamp(0.0, 1.0);
+                z_fine.push(z);
+                p_fine.push((lnp0 + frac * (lnp1 - lnp0)).exp());
+                te_fine.push(env_temp_k[k - 1] + frac * (env_temp_k[k] - env_temp_k[k - 1]));
+                re_fine.push(
+                    env_mixing_ratio[k - 1]
+                        + frac * (env_mixing_ratio[k] - env_mixing_ratio[k - 1]),
+                );
+            }
+        }
+    }
+
+    let nf = z_fine.len();
+    let mut tp = parcel_surface_temp_k;
+    let mut buoy = Vec::with_capacity(nf);
+    let tv_p0 = virtual_temperature_k(tp, r0);
+    let tv_e0 = virtual_temperature_k(te_fine[0], re_fine[0]);
+    buoy.push(GRAVITY_G * (tv_p0 - tv_e0) / tv_e0);
+
+    for i in 1..nf {
+        let dz = z_fine[i] - z_fine[i - 1];
+        let rp = if z_fine[i] <= z_lcl + 1e-9 {
+            tp -= DRY_ADIABATIC_LAPSE_RATE * dz;
+            r0
         } else {
-            let gm = moist_adiabatic_lapse_rate(parcel_t[k - 1], pressure_pa[k - 1])?;
-            parcel_t[k] = parcel_t[k - 1] - gm * dz;
-            parcel_r[k] = saturation_mixing_ratio(parcel_t[k], pressure_pa[k])?.min(r0);
+            // 2nd-order midpoint (RK2) moist pseudoadiabatic step
+            let gm1 = moist_adiabatic_lapse_rate(tp, p_fine[i - 1])?;
+            let t_mid = tp - 0.5 * gm1 * dz;
+            let p_mid = (p_fine[i - 1] * p_fine[i]).sqrt();
+            let gm_mid = moist_adiabatic_lapse_rate(t_mid, p_mid)?;
+            tp -= gm_mid * dz;
+            saturation_mixing_ratio(tp, p_fine[i])?.min(r0)
+        };
+        let tv_p = virtual_temperature_k(tp, rp);
+        let tv_e = virtual_temperature_k(te_fine[i], re_fine[i]);
+        buoy.push(GRAVITY_G * (tv_p - tv_e) / tv_e);
+    }
+
+    // Locate deep convective CAPE intervals (`buoy > 0` extending above `z_lcl`).
+    // Distinguishes a shallow superadiabatic surface skin (`0..~200 m`) from the true LFC above a cap!
+    let mut pos_layers: Vec<(usize, usize, f64)> = Vec::new();
+    let mut idx = 0usize;
+    while idx < nf {
+        if buoy[idx] > 0.0 {
+            let start = idx;
+            let mut energy = 0.0;
+            while idx + 1 < nf && buoy[idx + 1] > 0.0 {
+                let dz = z_fine[idx + 1] - z_fine[idx];
+                energy += 0.5 * (buoy[idx] + buoy[idx + 1]) * dz;
+                idx += 1;
+            }
+            pos_layers.push((start, idx, energy));
+        }
+        idx += 1;
+    }
+
+    let deep_layers: Vec<(usize, usize, f64)> = pos_layers
+        .into_iter()
+        .filter(|&(_, end_i, e)| z_fine[end_i] > z_lcl && e > 1.0)
+        .collect();
+    if deep_layers.is_empty() {
+        return Ok((0.0, 0.0));
+    }
+
+    // True LFC is the base of the primary deep convective layer above any low-level inhibition cap;
+    // EL is the top of the highest deep positive-buoyancy layer.
+    let lfc_idx = deep_layers[0].0;
+    let el_idx = deep_layers.last().unwrap().1;
+
+    let mut cape_terms = Vec::with_capacity(el_idx.saturating_sub(lfc_idx) + 2);
+    let mut cin_terms = Vec::with_capacity(lfc_idx + 2);
+
+    // Integrate CIN (< 0) over all negative-buoyancy segments from surface `0` up to `lfc_idx`
+    for i in 1..=lfc_idx {
+        let dz = z_fine[i] - z_fine[i - 1];
+        let b0 = buoy[i - 1];
+        let b1 = buoy[i];
+        if b0 <= 0.0 && b1 <= 0.0 {
+            cin_terms.push(0.5 * (b0 + b1) * dz);
+        } else if b0 < 0.0 && b1 > 0.0 {
+            let dz_neg = dz * (-b0 / (b1 - b0));
+            cin_terms.push(0.5 * b0 * dz_neg);
+            let dz_pos = dz - dz_neg;
+            if i == lfc_idx {
+                cape_terms.push(0.5 * b1 * dz_pos);
+            }
+        } else if b0 > 0.0 && b1 < 0.0 {
+            let dz_neg = dz * (-b1 / (b0 - b1));
+            cin_terms.push(0.5 * b1 * dz_neg);
         }
     }
 
-    let mut buoy = vec![0.0f64; n];
-    for k in 0..n {
-        let tv_p = virtual_temperature_k(parcel_t[k], parcel_r[k]);
-        let tv_e = virtual_temperature_k(env_temp_k[k], env_mixing_ratio[k]);
-        buoy[k] = GRAVITY_G * (tv_p - tv_e) / tv_e;
-    }
-
-    // Locate first Level of Free Convection (positive buoyancy above surface layer)
-    let lfc_idx = buoy.iter().position(|&b| b > 0.0).unwrap_or(n);
-    let mut cape_terms = Vec::with_capacity(n);
-    let mut cin_terms = Vec::with_capacity(n);
-    for k in 1..n {
-        let dz = z_m[k] - z_m[k - 1];
-        let b_mid = 0.5 * (buoy[k - 1] + buoy[k]);
-        if b_mid > 0.0 {
-            cape_terms.push(b_mid * dz);
-        } else if k <= lfc_idx {
-            cin_terms.push(b_mid * dz);
+    // Integrate CAPE (> 0) between `lfc_idx` and `el_idx` (including exact EL zero-crossing tail)
+    for i in (lfc_idx + 1)..=el_idx {
+        let dz = z_fine[i] - z_fine[i - 1];
+        let b0 = buoy[i - 1];
+        let b1 = buoy[i];
+        if b0 >= 0.0 && b1 >= 0.0 {
+            cape_terms.push(0.5 * (b0 + b1) * dz);
+        } else if b0 < 0.0 && b1 > 0.0 {
+            let dz_pos = dz * (b1 / (b1 - b0));
+            cape_terms.push(0.5 * b1 * dz_pos);
+        } else if b0 > 0.0 && b1 < 0.0 {
+            let dz_pos = dz * (b0 / (b0 - b1));
+            cape_terms.push(0.5 * b0 * dz_pos);
         }
     }
+    if el_idx + 1 < nf && buoy[el_idx] > 0.0 && buoy[el_idx + 1] < 0.0 {
+        let b0 = buoy[el_idx];
+        let b1 = buoy[el_idx + 1];
+        let dz = z_fine[el_idx + 1] - z_fine[el_idx];
+        let dz_pos = dz * (b0 / (b0 - b1));
+        cape_terms.push(0.5 * b0 * dz_pos);
+    }
+
     Ok((repro_sum_f64(&cape_terms), repro_sum_f64(&cin_terms)))
 }
 
@@ -340,3 +463,34 @@ pub fn gaussian_plume_concentration(
         + (-0.5 * ((z_m + h_eff_m) / sigma_z_m).powi(2)).exp();
     Ok(norm * cross * vert)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cape_cin_recovers_negative_cin_despite_superadiabatic_surface_skin() {
+        let z = [
+            0.0, 500.0, 1000.0, 1500.0, 3000.0, 5000.0, 7000.0, 9000.0, 11_000.0, 13_000.0,
+        ];
+        let p = [
+            100_000.0, 94_500.0, 89_500.0, 84_500.0, 70_000.0, 54_000.0, 41_000.0, 30_000.0,
+            22_000.0, 16_000.0,
+        ];
+        // Parcel at surface (303.0 K) is +1.0 K warmer than env (302.0 K), so buoy[0] > 0,
+        // but encounters a strong 1 km capping inversion (env 296.8 K) before LFC!
+        let t_env = [
+            302.0, 298.5, 296.8, 292.5, 281.0, 266.0, 250.0, 233.0, 218.0, 216.0,
+        ];
+        let r_env = [
+            0.017, 0.014, 0.011, 0.009, 0.005, 0.002, 0.0008, 0.0002, 0.00005, 0.00001,
+        ];
+        let (cape, cin) = compute_cape_cin_repro(&z, &p, &t_env, &r_env, 303.0, 296.5).unwrap();
+        assert!(cape > 1500.0, "expected strong CAPE > 1500 J/kg, got {cape}");
+        assert!(
+            cin < -15.0,
+            "capping inversion must yield negative CIN < -15 J/kg (not 0.0!), got {cin}"
+        );
+    }
+}
+

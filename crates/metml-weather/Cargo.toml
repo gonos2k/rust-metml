@@ -7,7 +7,7 @@ license.workspace = true
 description = "rust-metml Layer 4.8: Pure-Rust Spherical Harmonics (SHT), Cubed-Sphere Remapping, Physics Conservation Losses, and SFNO AI-Weather Forecaster"
 
 [dependencies]
-axiom-core = { path = "../axiom-core" }
+metml-core = { path = "../metml-core" }
 
 [lints]
 workspace = true

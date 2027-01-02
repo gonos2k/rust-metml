@@ -3,10 +3,10 @@
 title AxiomDL — Dynamic PAL (dlopen) -> HAL Dispatch -> Unified Tile Codegen
 
 actor User
-participant "axiom-cli / axiom-nn" as App
-participant "axiom-ir\n(SSA + TileSchedule)" as IR
-participant "axiom-hal\n(DeviceRegistry + AMP)" as HAL
-participant "axiom-pal\n(OS Firewall / dlopen)" as PAL
+participant "metml-cli / metml-nn" as App
+participant "metml-ir\n(SSA + TileSchedule)" as IR
+participant "metml-hal\n(DeviceRegistry + AMP)" as HAL
+participant "metml-pal\n(OS Firewall / dlopen)" as PAL
 participant "Hardware\n(AVX2 / CUDA / Vulkan / Metal)" as HW
 
 User -> App : run_training_step(tokens)

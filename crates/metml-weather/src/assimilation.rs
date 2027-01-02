@@ -1,7 +1,7 @@
 //! Meteorological data assimilation (OI, scalar/ensemble Kalman filter, Huber QC) and
 //! categorical/probabilistic forecast verification (Brier Score, POD/FAR/CSI/ETS) (`#![forbid(unsafe_code)]`).
 
-use axiom_core::{repro_sum_f64, AxiomError, AxiomResult};
+use metml_core::{repro_sum_f64, AxiomError, AxiomResult};
 
 /// Probabilistic Brier Score `BS = (1/N) sum_i (p_i - o_i)^2` and Brier Skill Score `BSS = 1 - BS / BS_ref`.
 pub fn brier_and_skill_score_repro(
@@ -195,6 +195,9 @@ pub fn kalman_filter_1d_cycle(
 
 /// Ensemble Kalman Filter (EnKF) analysis update for an `M`-member scalar/column ensemble `ens_f`
 /// with multiplicative covariance inflation `inflation >= 1.0` and perturbed observations `y_pert`.
+///
+/// Enforces exact zero sample mean on `obs_perturbations` (Burgers et al. 1998 / Whitaker & Hamill 2002)
+/// so finite-ensemble sampling noise never biases the posterior analysis ensemble mean.
 pub fn enkf_scalar_update(
     ens_forecast: &[f64],
     obs_y: f64,
@@ -203,26 +206,31 @@ pub fn enkf_scalar_update(
     inflation: f64,
 ) -> AxiomResult<Vec<f64>> {
     let m = ens_forecast.len();
-    if m < 2 || obs_perturbations.len() != m || obs_error_var_r <= 0.0 {
+    if m < 2
+        || obs_perturbations.len() != m
+        || !obs_error_var_r.is_finite()
+        || obs_error_var_r <= 0.0
+        || !inflation.is_finite()
+        || inflation <= 0.0
+    {
         return Err(AxiomError::InvalidArgument(
-            "EnKF requires >= 2 ensemble members and matching obs perturbations".to_string(),
+            "EnKF requires >= 2 ensemble members, positive finite R, and matching obs perturbations"
+                .to_string(),
         ));
     }
     let mean_f = repro_sum_f64(ens_forecast) / (m as f64);
+    let mean_eps = repro_sum_f64(obs_perturbations) / (m as f64);
     let inflated: Vec<f64> = ens_forecast
         .iter()
         .map(|&x| mean_f + inflation * (x - mean_f))
         .collect();
-    let var_f: f64 = inflated
-        .iter()
-        .map(|&x| (x - mean_f) * (x - mean_f))
-        .sum::<f64>()
-        / ((m - 1) as f64);
+    let var_terms: Vec<f64> = inflated.iter().map(|&x| (x - mean_f).powi(2)).collect();
+    let var_f = repro_sum_f64(&var_terms) / ((m - 1) as f64);
     let k_gain = var_f / (var_f + obs_error_var_r);
     Ok(inflated
         .iter()
         .zip(obs_perturbations.iter())
-        .map(|(&xf, &eps)| xf + k_gain * ((obs_y + eps) - xf))
+        .map(|(&xf, &eps)| xf + k_gain * ((obs_y + (eps - mean_eps)) - xf))
         .collect())
 }
 
@@ -253,3 +261,26 @@ pub fn quality_control_huber(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enkf_zero_centers_obs_perturbations_for_unbiased_posterior_mean() {
+        let ens_f = [289.0, 290.0, 291.0, 292.0]; // mean_f = 290.5, var_f = 5/3
+        let biased_perts = [4.7, 5.1, 4.9, 5.3]; // non-zero mean +5.0!
+        let obs_y = 293.0;
+        let r_var = 1.0;
+        let ens_a = enkf_scalar_update(&ens_f, obs_y, &biased_perts, r_var, 1.0).unwrap();
+        let mean_a = repro_sum_f64(&ens_a) / 4.0;
+        let var_f = 5.0 / 3.0;
+        let k_gain = var_f / (var_f + r_var);
+        let exact_kf_mean = 290.5 + k_gain * (obs_y - 290.5);
+        assert!(
+            (mean_a - exact_kf_mean).abs() < 1e-12,
+            "EnKF mean {mean_a} != exact KF posterior mean {exact_kf_mean}"
+        );
+    }
+}
+

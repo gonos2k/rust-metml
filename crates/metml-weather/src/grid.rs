@@ -1,7 +1,7 @@
 //! Global atmospheric grids: Gaussian Lat-Lon, 0-ULP WMO verification metrics (RMSE/ACC),
 //! and KIM-compatible equiangular Cubed-Sphere (6-face) <-> Lat-Lon remapping.
 
-use axiom_core::{repro_sum_f64, AxiomError, AxiomResult};
+use metml_core::{repro_sum_f64, AxiomError, AxiomResult};
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 /// Mean Earth radius in meters (WMO standard).
@@ -283,8 +283,73 @@ impl CubedSphereGrid {
         (face, x.atan(), y.atan())
     }
 
+    /// Exact equiangular gnomonic Jacobian cell-area weights summing to `1.0` over all `6 * n * n` cells:
+    /// $\sqrt{g(\alpha, \beta)} \propto \frac{1 + \tan^2\alpha + \tan^2\beta}{\cos^2\alpha \cos^2\beta (1 + \tan^2\alpha + \tan^2\beta)^{5/2}} = \frac{1}{\cos^2\alpha \cos^2\beta (1 + x^2 + y^2)^{3/2}}$.
+    pub fn cell_area_weights(&self) -> Vec<f64> {
+        let n = self.n;
+        let d = FRAC_PI_2 / (n as f64);
+        let mut raw = Vec::with_capacity(6 * n * n);
+        for _face in 0..6 {
+            for i in 0..n {
+                let beta = -FRAC_PI_4 + (i as f64 + 0.5) * d;
+                let cb2 = beta.cos().powi(2);
+                let y = beta.tan();
+                for j in 0..n {
+                    let alpha = -FRAC_PI_4 + (j as f64 + 0.5) * d;
+                    let ca2 = alpha.cos().powi(2);
+                    let x = alpha.tan();
+                    let r2 = 1.0 + x * x + y * y;
+                    raw.push(1.0 / (ca2 * cb2 * r2 * r2.sqrt()));
+                }
+            }
+        }
+        let sum = repro_sum_f64(&raw).max(1e-30);
+        raw.into_iter().map(|w| w / sum).collect()
+    }
+
+    /// Global metric-Jacobian-weighted mean on the 6-face Cubed-Sphere evaluated via `repro_sum_f64`.
+    pub fn global_mean_repro(&self) -> AxiomResult<f64> {
+        if self.data.len() != 6 * self.n * self.n {
+            return Err(AxiomError::ShapeMismatch {
+                expected: vec![6, self.n, self.n],
+                actual: vec![self.data.len()],
+            });
+        }
+        let weights = self.cell_area_weights();
+        let terms: Vec<f64> = self
+            .data
+            .iter()
+            .zip(weights.iter())
+            .map(|(&v, &w)| v * w)
+            .collect();
+        Ok(repro_sum_f64(&terms))
+    }
+
+    /// Sample a cell `(face, fi, fj)` where `fi` or `fj` may step `-1` or `n` across a cube-panel seam,
+    /// resolving ghost coordinates via exact 3D gnomonic-to-neighbor-panel projection instead of clamping!
+    fn sample_cell_with_halo(&self, face: usize, fi: isize, fj: isize) -> f64 {
+        let n_isize = self.n as isize;
+        if (0..n_isize).contains(&fi) && (0..n_isize).contains(&fj) {
+            return self.data[self.index(face, fi as usize, fj as usize)];
+        }
+        let d = FRAC_PI_2 / (self.n as f64);
+        let alpha_ghost = -FRAC_PI_4 + (fj as f64 + 0.5) * d;
+        let beta_ghost = -FRAC_PI_4 + (fi as f64 + 0.5) * d;
+        let (lat, lon) = Self::panel_to_latlon(face, alpha_ghost, beta_ghost);
+        let (n_face, n_alpha, n_beta) = Self::latlon_to_panel(lat, lon);
+        let scale = (self.n as f64) / FRAC_PI_2;
+        let nj = ((n_alpha + FRAC_PI_4) * scale - 0.5)
+            .round()
+            .clamp(0.0, (self.n - 1) as f64) as usize;
+        let ni = ((n_beta + FRAC_PI_4) * scale - 0.5)
+            .round()
+            .clamp(0.0, (self.n - 1) as f64) as usize;
+        self.data[self.index(n_face, ni, nj)]
+    }
+
     /// Remap a `LatLonGrid` field onto this 6-face equiangular Cubed-Sphere grid.
     pub fn from_latlon(n: usize, grid: &LatLonGrid, field: &[f64]) -> Self {
+        assert!(n >= 1);
         let mut cs = Self::zeros(n);
         for face in 0..6 {
             for i in 0..n {
@@ -300,26 +365,25 @@ impl CubedSphereGrid {
         cs
     }
 
-    /// Remap this 6-face Cubed-Sphere field back to a `LatLonGrid`.
+    /// Remap this 6-face Cubed-Sphere field back to a `LatLonGrid` with cross-seam halo projection
+    /// (eliminating panel-edge derivative flattening).
     pub fn to_latlon(&self, grid: &LatLonGrid) -> Vec<f64> {
         let mut out = vec![0.0f64; grid.num_cells()];
         let scale = (self.n as f64) / FRAC_PI_2;
         for (i, &lat) in grid.lat_rad.iter().enumerate() {
             for (j, &lon) in grid.lon_rad.iter().enumerate() {
                 let (face, alpha, beta) = Self::latlon_to_panel(lat, lon);
-                let fj = ((alpha + FRAC_PI_4) * scale - 0.5).clamp(0.0, (self.n - 1) as f64);
-                let fi = ((beta + FRAC_PI_4) * scale - 0.5).clamp(0.0, (self.n - 1) as f64);
-                let j0 = fj.floor() as usize;
-                let j1 = (j0 + 1).min(self.n - 1);
-                let i0 = fi.floor() as usize;
-                let i1 = (i0 + 1).min(self.n - 1);
-                let tx = fj - j0 as f64;
-                let ty = fi - i0 as f64;
+                let fj = (alpha + FRAC_PI_4) * scale - 0.5;
+                let fi = (beta + FRAC_PI_4) * scale - 0.5;
+                let j0 = fj.floor() as isize;
+                let i0 = fi.floor() as isize;
+                let tx = (fj - (j0 as f64)).clamp(0.0, 1.0);
+                let ty = (fi - (i0 as f64)).clamp(0.0, 1.0);
 
-                let v00 = self.data[self.index(face, i0, j0)];
-                let v01 = self.data[self.index(face, i0, j1)];
-                let v10 = self.data[self.index(face, i1, j0)];
-                let v11 = self.data[self.index(face, i1, j1)];
+                let v00 = self.sample_cell_with_halo(face, i0, j0);
+                let v01 = self.sample_cell_with_halo(face, i0, j0 + 1);
+                let v10 = self.sample_cell_with_halo(face, i0 + 1, j0);
+                let v11 = self.sample_cell_with_halo(face, i0 + 1, j0 + 1);
                 let top = v00 * (1.0 - tx) + v01 * tx;
                 let bot = v10 * (1.0 - tx) + v11 * tx;
                 out[i * grid.n_lon + j] = top * (1.0 - ty) + bot * ty;
