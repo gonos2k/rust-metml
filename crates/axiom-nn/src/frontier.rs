@@ -715,6 +715,40 @@ impl KanSplineLayer {
         }
         mse / (self.out_dim as f32)
     }
+
+    /// Soft-threshold L1 sparsity heuristic on base and spline edge weights for symbolic discovery.
+    pub fn shrink_l1(&mut self, lambda_l1: f32) {
+        let shrink = |v: &mut f32| {
+            if *v > lambda_l1 {
+                *v -= lambda_l1;
+            } else if *v < -lambda_l1 {
+                *v += lambda_l1;
+            } else {
+                *v = 0.0;
+            }
+        };
+        for w in &mut self.w_base {
+            shrink(w);
+        }
+        for c in &mut self.c_spline {
+            shrink(c);
+        }
+    }
+
+    /// Total L1 norm of all spline & base edges connected to input feature `in_idx`.
+    pub fn input_edge_l1_norm(&self, in_idx: usize) -> f32 {
+        assert!(in_idx < self.in_dim);
+        let mut norm = 0.0f32;
+        for j in 0..self.out_dim {
+            norm += self.w_base[j * self.in_dim + in_idx].abs();
+            let base_idx = (j * self.in_dim + in_idx) * self.num_knots;
+            norm += self.c_spline[base_idx..(base_idx + self.num_knots)]
+                .iter()
+                .map(|v| v.abs())
+                .sum::<f32>();
+        }
+        norm
+    }
 }
 
 /// GraphCast / AIFS style Message-Passing Mesh Graph Neural Network Layer.

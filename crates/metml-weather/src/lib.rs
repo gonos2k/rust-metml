@@ -11,8 +11,11 @@
 //! - Zero-dependency NetCDF-3 Classic (`CDF\x01`) & WMO FM-92 GRIB2 binary codecs
 
 pub mod assimilation;
+pub mod boundary_severe;
+pub mod climate_hydro;
 pub mod dynamics;
 pub mod grid;
+pub mod heuristics_met;
 pub mod io;
 pub mod physics;
 pub mod sfno;
@@ -22,6 +25,27 @@ pub mod thermo;
 pub use assimilation::{
     brier_and_skill_score_repro, contingency_verification, enkf_scalar_update,
     kalman_filter_1d_cycle, optimal_interpolation_1d, quality_control_huber, ContingencyScores,
+};
+pub use boundary_severe::{
+    bergeron_ice_vs_water_vapor_pa, bulk_aerodynamic_fluxes_wm2, bunkers_storm_motion_and_srh,
+    chapman_ozone_and_leighton_pss, convective_heuristic_indices,
+    ehi_and_significant_tornado_parameter, ellrod_cat_ti1_and_icing_potential,
+    fosberg_fire_weather_index, gradient_richardson_number, heat_index_wind_chill_wbgt_c,
+    log_wind_profile_and_turbine_kw, marshall_palmer_lwc_and_rain_rate, monin_obukhov_length_m,
+    solar_insolation_and_two_stream_temp, VON_KARMAN_K,
+};
+pub use climate_hydro::{
+    adaptive_cfl_timestep_heuristic, barnes_successive_correction_2pass,
+    budyko_ice_albedo_hysteresis, dvorak_ir_heuristic_intensity, emanuel_mpi_ms,
+    enso_recharge_oscillator_integrate, gaspari_cohn_5th_order, holland_typhoon_profile,
+    lorenz63_rk4_twin_divergence, mann_kendall_and_sens_slope, priestley_taylor_et0_mm_day,
+    robert_asselin_williams_filter, scs_runoff_and_nse_kge, stommel_amoc_equilibrium,
+};
+pub use heuristics_met::{
+    analog_ensemble_heuristic, detect_cold_front_zones_heuristic,
+    detect_typhoon_centers_heuristic, quantile_mapping_bias_correction,
+    skill_weighted_superensemble_heuristic, trec_optical_flow_nowcast_heuristic,
+    weather_routing_astar_typhoon, TyphoonCenterCandidate,
 };
 pub use dynamics::{
     coriolis_and_beta, eady_baroclinic_growth_and_deformation_radius, ekman_spiral_and_pumping,

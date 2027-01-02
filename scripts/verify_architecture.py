@@ -137,7 +137,7 @@ def check_plantuml_and_docs_sync(errors: list[str]) -> None:
         "fortran/axiom_metml_mod.f90",
         "c_tests/test_c99_bridge.c",
         ".github/workflows/ci.yml",
-        "docs/USE_CASES_100.md",
+        "docs/USE_CASES_200.md",
     ):
         if not (ROOT / required_rel).exists():
             errors.append(f"Missing required polyglot FFI / CI artifact: {required_rel}")

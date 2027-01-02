@@ -12,6 +12,7 @@
 //! - Complete trainable/inferable `MetLm` decoder-only Transformer
 
 pub mod frontier;
+pub mod heuristics_dl;
 pub mod kv_cache;
 pub mod llm;
 pub mod optim;
@@ -23,6 +24,14 @@ pub use frontier::{
     differential_attention, dpo_loss_and_grad, simpo_loss, speculative_verify_step, AuxFreeMoE,
     DiTBlockAdaLnZero, GatedDeltaNet, GraphMeshLayer, KanSplineLayer, MlaAttention, PatchEmbed2D,
     RectifiedFlowMatcher, SelectiveSsm, TitansNeuralMemory,
+};
+pub use heuristics_dl::{
+    adaptive_speculative_draft_len_heuristic, early_exit_entropy_decision,
+    filter_and_sample_logits, h2o_kv_cache_evict, hawq_mixed_precision_bit_allocation,
+    length_normalized_beam_decode, lr_range_finder_steepest_heuristic, mcts_puct_plan,
+    mixture_of_depths_router, moe_capacity_factor_route, pcgrad_project_conflicting_gradients,
+    prune_2_to_4_structured, reciprocal_rank_fusion_rrf, wanda_prune_unstructured,
+    EarlyStoppingMonitor, MctsOutcome, SamplingConfig,
 };
 pub use kv_cache::{KvBlockId, PagedKvCache, RadixPrefixCache};
 pub use llm::{AxiomLm, AxiomLmConfig, MetLm, MetLmConfig};
