@@ -90,7 +90,7 @@ fn p027_semi_lagrangian_large_cfl_advection() -> UseCaseResult {
     for _ in 0..16 {
         cur = semi_lagrangian_periodic_1d(&cur, &u, dx, dt);
     }
-    let max_val = cur.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+    let max_val = super::max_nan_f64(cur.iter().map(|v| v.abs()));
     // Compute phase correlation with initial wave
     let corr: f64 = cur.iter().zip(init.iter()).map(|(a, b)| a * b).sum::<f64>()
         / (cur.iter().map(|a| a * a).sum::<f64>().sqrt()
@@ -666,7 +666,7 @@ fn p049_radar_marshall_palmer_zr_basin_rainfall() -> UseCaseResult {
         .map(|&z| radar_dbz_to_rain_rate_mmhr(z, 200.0, 1.6))
         .collect();
     let mean_mmhr = repro_sum_f64(&rates) / (rates.len() as f64);
-    let peak_mmhr = rates.iter().copied().fold(0.0, f64::max);
+    let peak_mmhr = super::max_nan_f64(rates.iter().copied());
     UseCaseResult::new(
         "P049",
         "5. AI 기상예보·기후·환경",
@@ -735,11 +735,7 @@ fn p051_rectified_flow_generative_weather_downscaling() -> UseCaseResult {
         l1 = loss;
     }
     let sampled = rf.sample_heun(&coarse, 12);
-    let max_err = sampled
-        .iter()
-        .zip(&fine_target)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0f32, f32::max);
+    let max_err = super::max_nan_f32(sampled.iter().zip(&fine_target).map(|(a, b)| (a - b).abs()));
     UseCaseResult::new(
         "P051",
         "5. AI 기상예보·기후·환경",

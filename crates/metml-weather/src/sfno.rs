@@ -622,6 +622,35 @@ impl SfnoForecaster {
                 actual: vec![x_t.len()],
             });
         }
+        if !lr.is_finite() || !lambda_mass.is_finite() {
+            return Err(AxiomError::NonFiniteDetected {
+                index: 0,
+                detail: "SfnoForecaster::train_step hyperparameters".to_string(),
+            });
+        }
+        if lr < 0.0 || lambda_mass < 0.0 {
+            return Err(AxiomError::InvalidArgument(
+                "SfnoForecaster::train_step requires lr >= 0 and lambda_mass >= 0".to_string(),
+            ));
+        }
+        if let Some((idx, _)) = x_t.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(AxiomError::NonFiniteDetected {
+                index: idx,
+                detail: "SfnoForecaster::train_step x_t".to_string(),
+            });
+        }
+        if let Some((idx, _)) = y_next.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(AxiomError::NonFiniteDetected {
+                index: idx,
+                detail: "SfnoForecaster::train_step y_next".to_string(),
+            });
+        }
+        if let Some((idx, _)) = climatology.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(AxiomError::NonFiniteDetected {
+                index: idx,
+                detail: "SfnoForecaster::train_step climatology".to_string(),
+            });
+        }
 
         let mut caches = Vec::with_capacity(self.blocks.len());
         let mut cur = x_t.to_vec();
@@ -780,13 +809,61 @@ impl MultiChannelSfno {
         n_blocks: usize,
         so3_strict: bool,
     ) -> AxiomResult<Self> {
-        if channels == 0 {
+        if channels == 0 || grid.n_lat == 0 || grid.n_lon == 0 {
             return Err(AxiomError::InvalidArgument(
-                "MultiChannelSfno requires channels >= 1".to_string(),
+                "MultiChannelSfno requires channels >= 1 and non-empty grid".to_string(),
             ));
         }
+        let max_f64_elems = (isize::MAX as usize) / core::mem::size_of::<f64>();
+        let n_cells = grid
+            .n_lat
+            .checked_mul(grid.n_lon)
+            .filter(|&n| n <= max_f64_elems)
+            .ok_or_else(|| {
+                AxiomError::InvalidArgument("MultiChannelSfno grid cells overflow".to_string())
+            })?;
+        let c2 = channels
+            .checked_mul(channels)
+            .filter(|&n| n <= max_f64_elems)
+            .ok_or_else(|| {
+                AxiomError::InvalidArgument("MultiChannelSfno channels^2 overflow".to_string())
+            })?;
+        let hidden_dim = channels
+            .checked_mul(2)
+            .ok_or_else(|| {
+                AxiomError::InvalidArgument("MultiChannelSfno hidden_dim overflow".to_string())
+            })?
+            .max(4);
+        let eff_l_max = l_max
+            .min(grid.n_lat.saturating_sub(1))
+            .min(grid.n_lon.saturating_sub(1) / 2);
+        let n_modes = SpectralField::num_modes(eff_l_max);
+        let _ = (eff_l_max + 1)
+            .checked_mul(c2)
+            .filter(|&n| n <= max_f64_elems)
+            .ok_or_else(|| {
+                AxiomError::InvalidArgument("MultiChannelSfno degree weights overflow".to_string())
+            })?;
+        let _ = n_modes
+            .checked_mul(c2)
+            .filter(|&n| n <= max_f64_elems)
+            .ok_or_else(|| {
+                AxiomError::InvalidArgument("MultiChannelSfno spectral weights overflow".to_string())
+            })?;
+        let _ = hidden_dim
+            .checked_mul(channels)
+            .filter(|&n| n <= max_f64_elems)
+            .ok_or_else(|| {
+                AxiomError::InvalidArgument("MultiChannelSfno MLP weights overflow".to_string())
+            })?;
+        let _ = hidden_dim
+            .checked_mul(n_cells)
+            .filter(|&n| n <= max_f64_elems)
+            .ok_or_else(|| {
+                AxiomError::InvalidArgument("MultiChannelSfno activation buffer overflow".to_string())
+            })?;
         let nb = n_blocks.max(1);
-        let sht = SphericalHarmonics::new(grid, l_max);
+        let sht = SphericalHarmonics::new(grid, eff_l_max);
         let (mode_deg, mode_is_m0) = build_mode_metadata(sht.l_max);
         let per_block_gain = 0.5_f64.powf(1.0 / (nb as f64));
         let blocks = (0..nb)
@@ -801,7 +878,7 @@ impl MultiChannelSfno {
                 )
             })
             .collect();
-        let mut outer_skip = vec![0.0f64; channels * channels];
+        let mut outer_skip = vec![0.0f64; c2];
         for c in 0..channels {
             outer_skip[c * channels + c] = 0.5;
         }
@@ -832,10 +909,19 @@ impl MultiChannelSfno {
     pub fn forward(&self, x: &[f64]) -> AxiomResult<Vec<f64>> {
         let n_cells = self.sht.grid.num_cells();
         let c = self.channels;
-        if x.len() != c * n_cells {
+        let expected_len = c.checked_mul(n_cells).ok_or_else(|| {
+            AxiomError::InvalidArgument("MultiChannelSfno::forward c * n_cells overflow".to_string())
+        })?;
+        if x.len() != expected_len {
             return Err(AxiomError::ShapeMismatch {
                 expected: vec![c, self.sht.grid.n_lat, self.sht.grid.n_lon],
                 actual: vec![x.len()],
+            });
+        }
+        if let Some((idx, _)) = x.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(AxiomError::NonFiniteDetected {
+                index: idx,
+                detail: "MultiChannelSfno::forward x".to_string(),
             });
         }
         let mut cur = x.to_vec();
@@ -855,6 +941,12 @@ impl MultiChannelSfno {
                     }
                 }
             }
+        }
+        if let Some((idx, _)) = cur.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(AxiomError::NonFiniteDetected {
+                index: idx,
+                detail: "MultiChannelSfno::forward output".to_string(),
+            });
         }
         Ok(cur)
     }
@@ -881,11 +973,47 @@ impl MultiChannelSfno {
     ) -> AxiomResult<MultiChannelSfnoMetrics> {
         let n_cells = self.sht.grid.num_cells();
         let c = self.channels;
-        if x_t.len() != c * n_cells || y_next.len() != c * n_cells || climatology.len() != c * n_cells
+        let expected_len = c.checked_mul(n_cells).ok_or_else(|| {
+            AxiomError::InvalidArgument(
+                "MultiChannelSfno::train_step c * n_cells overflow".to_string(),
+            )
+        })?;
+        if x_t.len() != expected_len
+            || y_next.len() != expected_len
+            || climatology.len() != expected_len
         {
             return Err(AxiomError::ShapeMismatch {
                 expected: vec![c, self.sht.grid.n_lat, self.sht.grid.n_lon],
                 actual: vec![x_t.len()],
+            });
+        }
+        if !lr.is_finite() || !lambda_mass.is_finite() {
+            return Err(AxiomError::NonFiniteDetected {
+                index: 0,
+                detail: "MultiChannelSfno::train_step hyperparameters".to_string(),
+            });
+        }
+        if lr < 0.0 || lambda_mass < 0.0 {
+            return Err(AxiomError::InvalidArgument(
+                "MultiChannelSfno::train_step requires lr >= 0 and lambda_mass >= 0".to_string(),
+            ));
+        }
+        if let Some((idx, _)) = x_t.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(AxiomError::NonFiniteDetected {
+                index: idx,
+                detail: "MultiChannelSfno::train_step x_t".to_string(),
+            });
+        }
+        if let Some((idx, _)) = y_next.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(AxiomError::NonFiniteDetected {
+                index: idx,
+                detail: "MultiChannelSfno::train_step y_next".to_string(),
+            });
+        }
+        if let Some((idx, _)) = climatology.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+            return Err(AxiomError::NonFiniteDetected {
+                index: idx,
+                detail: "MultiChannelSfno::train_step climatology".to_string(),
             });
         }
 
@@ -911,7 +1039,7 @@ impl MultiChannelSfno {
             }
         }
 
-        let mut grad_pred = Vec::with_capacity(c * n_cells);
+        let mut grad_pred = Vec::with_capacity(expected_len);
         let mut channel_rmse = Vec::with_capacity(c);
         let mut channel_acc = Vec::with_capacity(c);
         let mut sum_loss = 0.0;
@@ -977,10 +1105,23 @@ impl MultiChannelSfno {
         }
 
         let inv_c = 1.0 / (c as f64);
+        let mean_total_loss = sum_loss * inv_c;
+        let mean_rmse = channel_rmse.iter().sum::<f64>() * inv_c;
+        let mean_acc = channel_acc.iter().sum::<f64>() * inv_c;
+        if !mean_total_loss.is_finite()
+            || !mean_rmse.is_finite()
+            || !mean_acc.is_finite()
+            || !max_mass_drift.is_finite()
+        {
+            return Err(AxiomError::NonFiniteDetected {
+                index: 0,
+                detail: "MultiChannelSfno::train_step metrics".to_string(),
+            });
+        }
         Ok(MultiChannelSfnoMetrics {
-            mean_total_loss: sum_loss * inv_c,
-            mean_rmse: channel_rmse.iter().sum::<f64>() * inv_c,
-            mean_acc: channel_acc.iter().sum::<f64>() * inv_c,
+            mean_total_loss,
+            mean_rmse,
+            mean_acc,
             max_mass_drift,
             channel_rmse,
             channel_acc,

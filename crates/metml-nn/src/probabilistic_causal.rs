@@ -395,6 +395,9 @@ pub fn ucb1_bandit_simulate(
                 let emp_mean = reward_sums[a] / (pull_counts[a] as f64);
                 let bonus = c_explore * (ln_t / (pull_counts[a] as f64)).sqrt();
                 let ucb = emp_mean + bonus;
+                if !ucb.is_finite() {
+                    return Err(non_finite(a, "ucb1 score overflow"));
+                }
                 if ucb > best_ucb {
                     best_ucb = ucb;
                     best_a = a;
@@ -420,7 +423,7 @@ pub fn ucb1_bandit_simulate(
         return Err(non_finite(0, "ucb1 cumulative_regret overflow"));
     }
     let best_pulls: usize = (0..k_arms)
-        .filter(|&a| (true_means[a] - mu_star).abs() <= 1e-12)
+        .filter(|&a| true_means[a] == mu_star)
         .map(|a| pull_counts[a])
         .sum();
     let best_arm_share = (best_pulls as f64) / (horizon as f64);
@@ -484,8 +487,11 @@ pub fn thompson_bernoulli_bandit_simulate(
         cumulative_regret += (p_star - true_probs[best_arm]).max(0.0);
     }
 
+    if !cumulative_regret.is_finite() {
+        return Err(non_finite(0, "thompson cumulative_regret overflow"));
+    }
     let best_pulls: usize = (0..k_arms)
-        .filter(|&a| (true_probs[a] - p_star).abs() <= 1e-12)
+        .filter(|&a| true_probs[a] == p_star)
         .map(|a| pull_counts[a])
         .sum();
     let best_arm_share = (best_pulls as f64) / (horizon as f64);
@@ -500,6 +506,66 @@ pub fn thompson_bernoulli_bandit_simulate(
 // ============================================================================
 // 3. Disjoint LinUCB Contextual Bandit & Sherman-Morrison Rank-1 Inverse Update
 // ============================================================================
+
+fn validate_linucb_spd_and_quad(
+    d: usize,
+    a_inv: &[f64],
+    x: &[f64],
+    err_idx: usize,
+) -> AxiomResult<(Vec<f64>, f64)> {
+    for i in 0..d {
+        if a_inv[i * d + i] <= 0.0 {
+            return Err(inv_arg(
+                "linucb a_inv must be SPD (non-positive diagonal entry)",
+            ));
+        }
+    }
+    for i in 0..d {
+        let dii = a_inv[i * d + i];
+        for j in (i + 1)..d {
+            let djj = a_inv[j * d + j];
+            let aij = a_inv[i * d + j];
+            let aji = a_inv[j * d + i];
+            let sym_scale = dii.max(djj).max(aij.abs()).max(aji.abs());
+            if (aij - aji).abs() > 1e-9 * sym_scale {
+                return Err(inv_arg("linucb a_inv must be symmetric"));
+            }
+            let sym_ij = 0.5 * aij + 0.5 * aji;
+            if (sym_ij.abs() / dii.sqrt()) / djj.sqrt() >= 1.0 + 1e-9 {
+                return Err(inv_arg("linucb a_inv is not SPD (2x2 minor violation)"));
+            }
+        }
+    }
+    let mut u = vec![0.0_f64; d];
+    let mut quad = 0.0_f64;
+    let mut abs_quad = 0.0_f64;
+    for i in 0..d {
+        let row = &a_inv[i * d..(i + 1) * d];
+        let mut ui = 0.0_f64;
+        let mut abs_ui = 0.0_f64;
+        for j in 0..d {
+            ui += row[j] * x[j];
+            abs_ui += row[j].abs() * x[j].abs();
+        }
+        u[i] = ui;
+        quad += x[i] * ui;
+        abs_quad += x[i].abs() * abs_ui;
+    }
+    if !quad.is_finite() {
+        return Err(non_finite(err_idx, "linucb score overflow"));
+    }
+    let quad_tol = if abs_quad.is_finite() {
+        1e-10 * abs_quad
+    } else {
+        0.0
+    };
+    if quad < -quad_tol {
+        return Err(inv_arg(
+            "linucb a_inv is not SPD (negative quadratic form)",
+        ));
+    }
+    Ok((u, quad))
+}
 
 /// Select the highest-UCB contextual arm $\arg\max_a \big(x_a^T \hat{\theta}_a + \alpha \sqrt{x_a^T A_a^{-1} x_a}\big)$.
 pub fn linucb_select_arm(
@@ -536,16 +602,14 @@ pub fn linucb_select_arm(
         ensure_finite(b_vec, "linucb b_vec")?;
 
         let x_a = &arm_contexts[a * d..(a + 1) * d];
+        let (_, quad) = validate_linucb_spd_and_quad(d, a_inv, x_a, a)?;
         let mut mean_pred = 0.0_f64;
-        let mut quad = 0.0_f64;
         for i in 0..d {
             let row = &a_inv[i * d..(i + 1) * d];
             let theta_i = dot_f64(row, b_vec);
-            let u_i = dot_f64(row, x_a);
             mean_pred += x_a[i] * theta_i;
-            quad += x_a[i] * u_i;
         }
-        if !mean_pred.is_finite() || !quad.is_finite() {
+        if !mean_pred.is_finite() {
             return Err(non_finite(a, "linucb score overflow"));
         }
         let ucb = mean_pred + alpha * quad.max(0.0).sqrt();
@@ -581,23 +645,20 @@ pub fn linucb_sherman_morrison_update(
         return Err(non_finite(0, "sherman_morrison reward"));
     }
 
-    let mut u = vec![0.0_f64; d];
+    let (u, quad) = validate_linucb_spd_and_quad(d, a_inv, x_chosen, 0)?;
     let mut v = vec![0.0_f64; d];
     for i in 0..d {
-        let mut s_row = 0.0_f64;
         let mut s_col = 0.0_f64;
         for j in 0..d {
-            s_row += a_inv[i * d + j] * x_chosen[j];
             s_col += x_chosen[j] * a_inv[j * d + i];
         }
-        u[i] = s_row;
         v[i] = s_col;
     }
     ensure_finite(&u, "sherman_morrison A_inv x")?;
     ensure_finite(&v, "sherman_morrison x^T A_inv")?;
 
-    let denom = 1.0 + dot_f64(x_chosen, &u);
-    if !denom.is_finite() || denom.abs() <= 1e-12 {
+    let denom = 1.0 + quad;
+    if !denom.is_finite() || denom <= 1e-12 {
         return Err(inv_arg(
             "linucb_sherman_morrison_update singular rank-1 denominator",
         ));
@@ -607,6 +668,13 @@ pub fn linucb_sherman_morrison_update(
     for i in 0..d {
         for j in 0..d {
             next_a[i * d + j] -= (u[i] * v[j]) / denom;
+        }
+    }
+    for i in 0..d {
+        for j in (i + 1)..d {
+            let sym = 0.5 * next_a[i * d + j] + 0.5 * next_a[j * d + i];
+            next_a[i * d + j] = sym;
+            next_a[j * d + i] = sym;
         }
     }
     let mut next_b = b_vec.to_vec();
@@ -625,7 +693,7 @@ pub fn linucb_sherman_morrison_update(
 // 4. Huber M-Estimator via Iteratively Reweighted Least Squares (IRLS)
 // ============================================================================
 
-/// Robust Huber linear regression via IRLS solving $(X^T W X + 10^{-10} I)\beta = X^T W y$.
+/// Robust Huber linear regression via IRLS solving $(X^T W X + \lambda_{\text{ridge}} I)\beta = X^T W y$.
 pub fn huber_irls_linear_regression(
     n: usize,
     d: usize,
@@ -669,8 +737,13 @@ pub fn huber_irls_linear_regression(
                 }
             }
         }
+        let mut diag_max = 0.0_f64;
         for j in 0..d {
-            xtwx[j * d + j] += 1e-10;
+            diag_max = diag_max.max(xtwx[j * d + j]);
+        }
+        let ridge = (1e-10_f64).max(1e-12 * diag_max);
+        for j in 0..d {
+            xtwx[j * d + j] += ridge;
             for k in (j + 1)..d {
                 xtwx[k * d + j] = xtwx[j * d + k];
             }
@@ -781,8 +854,13 @@ pub fn logistic_regression_newton(
                 }
             }
         }
+        let mut diag_max = 0.0_f64;
         for j in 0..d {
-            hess[j * d + j] += diag_floor;
+            diag_max = diag_max.max(hess[j * d + j]);
+        }
+        let ridge = diag_floor.max(1e-12 * diag_max);
+        for j in 0..d {
+            hess[j * d + j] += ridge;
             for k in (j + 1)..d {
                 hess[k * d + j] = hess[j * d + k];
             }
@@ -840,26 +918,56 @@ fn ols_fit_subset_2d(xs: &[f64], ys: &[f64], mask: &[bool]) -> Option<(f64, f64)
     let inv_c = 1.0 / (count as f64);
     let mut mx = 0.0_f64;
     let mut my = 0.0_f64;
+    let mut max_abs_x = 0.0_f64;
     for i in 0..xs.len() {
         if mask[i] {
             mx += xs[i] * inv_c;
             my += ys[i] * inv_c;
+            max_abs_x = max_abs_x.max(xs[i].abs());
         }
     }
-    let mut sxx = 0.0_f64;
-    let mut sxy = 0.0_f64;
+    if !mx.is_finite() || !my.is_finite() {
+        return None;
+    }
+    let mut max_dx = 0.0_f64;
+    let mut max_dy = 0.0_f64;
     for i in 0..xs.len() {
         if mask[i] {
             let dx = xs[i] - mx;
             let dy = ys[i] - my;
-            sxx += dx * dx;
-            sxy += dx * dy;
+            if !dx.is_finite() || !dy.is_finite() {
+                return None;
+            }
+            max_dx = max_dx.max(dx.abs());
+            max_dy = max_dy.max(dy.abs());
         }
     }
-    if !sxx.is_finite() || sxx <= 1e-24 || !sxy.is_finite() {
+    if max_dx == 0.0 || max_dx <= 1e-12 * max_abs_x {
         return None;
     }
-    let slope = sxy / sxx;
+    if max_dy == 0.0 {
+        return Some((0.0, my));
+    }
+    let mut sxx_norm = 0.0_f64;
+    let mut sxy_norm = 0.0_f64;
+    for i in 0..xs.len() {
+        if mask[i] {
+            let ux = (xs[i] - mx) / max_dx;
+            let uy = (ys[i] - my) / max_dy;
+            sxx_norm += ux * ux;
+            sxy_norm += ux * uy;
+        }
+    }
+    if !sxx_norm.is_finite() || sxx_norm <= 0.0 || !sxy_norm.is_finite() {
+        return None;
+    }
+    let ratio_corr = sxy_norm / sxx_norm;
+    let scale_ratio = max_dy / max_dx;
+    let slope = if scale_ratio.is_finite() {
+        ratio_corr * scale_ratio
+    } else {
+        (ratio_corr * max_dy) / max_dx
+    };
     let intercept = my - slope * mx;
     if slope.is_finite() && intercept.is_finite() {
         Some((slope, intercept))
@@ -883,8 +991,17 @@ pub fn ransac_line_fit_2d(
     ensure_finite(xs, "ransac xs")?;
     ensure_finite(ys, "ransac ys")?;
 
-    let all_true = vec![true; n];
-    if ols_fit_subset_2d(xs, ys, &all_true).is_none() {
+    let mut x_min = f64::INFINITY;
+    let mut x_max = f64::NEG_INFINITY;
+    for &xv in xs {
+        if xv < x_min {
+            x_min = xv;
+        }
+        if xv > x_max {
+            x_max = xv;
+        }
+    }
+    if x_max <= x_min || (x_max - x_min) <= 1e-12 * x_min.abs().max(x_max.abs()) {
         return Err(inv_arg("ransac_line_fit_2d degenerate vertical x values"));
     }
 
@@ -899,10 +1016,14 @@ pub fn ransac_line_fit_2d(
         let j_raw = rng.next_usize(n - 1);
         let j = if j_raw >= i { j_raw + 1 } else { j_raw };
         let dx = xs[j] - xs[i];
-        if !dx.is_finite() || dx.abs() <= 1e-12 * (1.0 + xs[i].abs().max(xs[j].abs())) {
+        if !dx.is_finite() || dx.abs() <= 1e-12 * xs[i].abs().max(xs[j].abs()) {
             continue;
         }
-        let a = (ys[j] - ys[i]) / dx;
+        let dy = ys[j] - ys[i];
+        if !dy.is_finite() {
+            continue;
+        }
+        let a = dy / dx;
         let b = ys[i] - a * xs[i];
         if !a.is_finite() || !b.is_finite() {
             continue;
@@ -929,17 +1050,24 @@ pub fn ransac_line_fit_2d(
 
     // Fallback if random pairs hit duplicate x coordinates
     if best_count < 2 {
+        let all_true = vec![true; n];
         let (a, b) = ols_fit_subset_2d(xs, ys, &all_true)
             .ok_or_else(|| inv_arg("ransac_line_fit_2d OLS fallback failed"))?;
         let mask: Vec<bool> = (0..n)
-            .map(|k| (ys[k] - (a * xs[k] + b)).abs() <= inlier_thresh)
+            .map(|k| {
+                let res = (ys[k] - (a * xs[k] + b)).abs();
+                res.is_finite() && res <= inlier_thresh
+            })
             .collect();
         return Ok((a, b, mask));
     }
 
     let (mut slope, mut intercept) = ols_fit_subset_2d(xs, ys, &best_mask).unwrap_or(best_line);
     let recomputed_mask: Vec<bool> = (0..n)
-        .map(|k| (ys[k] - (slope * xs[k] + intercept)).abs() <= inlier_thresh)
+        .map(|k| {
+            let res = (ys[k] - (slope * xs[k] + intercept)).abs();
+            res.is_finite() && res <= inlier_thresh
+        })
         .collect();
     let recomputed_count = recomputed_mask.iter().filter(|&&b| b).count();
     if recomputed_count >= best_count {
@@ -1003,7 +1131,8 @@ pub fn quantile_pinball_linear_fit(
         return Ok((0.0, my));
     }
 
-    let x_std: Vec<f64> = if sx > 1e-15 {
+    let has_x_spread = sx > 0.0 && sx > 1e-12 * mx.abs();
+    let x_std: Vec<f64> = if has_x_spread {
         dx_vec.iter().map(|&d| d / sx).collect()
     } else {
         vec![0.0; n]
@@ -1044,7 +1173,7 @@ pub fn quantile_pinball_linear_fit(
             ga += d_yhat * x_std[i] * inv_n;
             gb += d_yhat * inv_n;
         }
-        if sx > 1e-15 {
+        if has_x_spread {
             a_s -= step_lr * ga;
         }
         b_s -= step_lr * gb;
@@ -1056,7 +1185,16 @@ pub fn quantile_pinball_linear_fit(
         }
     }
 
-    let slope = if sx > 1e-15 { best_a * (sy / sx) } else { 0.0 };
+    let slope = if has_x_spread {
+        let ratio = sy / sx;
+        if ratio.is_finite() {
+            best_a * ratio
+        } else {
+            (best_a * sy) / sx
+        }
+    } else {
+        0.0
+    };
     let intercept = my + best_b * sy - slope * mx;
     if !slope.is_finite() || !intercept.is_finite() {
         return Err(non_finite(0, "quantile_pinball_linear_fit output overflow"));
@@ -1093,6 +1231,21 @@ pub fn conformalized_quantile_regression_cqr(
     ensure_finite(test_lo, "cqr test_lo")?;
     ensure_finite(test_hi, "cqr test_hi")?;
 
+    for i in 0..n_cal {
+        if cal_lo[i] > cal_hi[i] {
+            return Err(inv_arg(
+                "conformalized_quantile_regression_cqr crossed calibration quantiles cal_lo > cal_hi",
+            ));
+        }
+    }
+    for j in 0..n_test {
+        if test_lo[j] > test_hi[j] {
+            return Err(inv_arg(
+                "conformalized_quantile_regression_cqr crossed test quantiles test_lo > test_hi",
+            ));
+        }
+    }
+
     let raw = ((n_cal + 1) as f64) * (1.0 - alpha);
     let rank_1based = if raw <= 1e-12 {
         0
@@ -1118,11 +1271,17 @@ pub fn conformalized_quantile_regression_cqr(
 
     let mut intervals = Vec::with_capacity(n_test);
     for j in 0..n_test {
-        let lo = test_lo[j] - q_hat;
-        let hi = test_hi[j] + q_hat;
-        if !lo.is_finite() || !hi.is_finite() {
+        let mid = 0.5 * test_lo[j] + 0.5 * test_hi[j];
+        let raw_lo = test_lo[j] - q_hat;
+        let raw_hi = test_hi[j] + q_hat;
+        if !mid.is_finite() || !raw_lo.is_finite() || !raw_hi.is_finite() {
             return Err(non_finite(j, "cqr calibrated interval overflow"));
         }
+        let (lo, hi) = if raw_lo <= raw_hi {
+            (raw_lo, raw_hi)
+        } else {
+            (mid, mid)
+        };
         intervals.push((lo, hi));
     }
     Ok((q_hat, intervals))
@@ -1532,25 +1691,35 @@ pub fn local_outlier_factor_lof(
         neighborhoods.push(nbrs);
     }
 
-    let mut lrd = vec![0.0_f64; n];
+    let mut avg_reach = vec![0.0_f64; n];
     for i in 0..n {
         let nbrs = &neighborhoods[i];
-        let mut sum_reach = 0.0_f64;
+        let inv_k = 1.0 / (nbrs.len() as f64);
+        let mut mean_r = 0.0_f64;
         for &o in nbrs {
-            sum_reach += k_dist[o].max(dists[i * n + o]);
+            mean_r += k_dist[o].max(dists[i * n + o]) * inv_k;
         }
-        if !sum_reach.is_finite() {
+        if !mean_r.is_finite() {
             return Err(non_finite(i, "lof reachability distance overflow"));
         }
-        lrd[i] = (nbrs.len() as f64) / sum_reach.max(1e-15);
+        avg_reach[i] = mean_r;
     }
-    ensure_finite(&lrd, "lof lrd")?;
 
     let mut lof = Vec::with_capacity(n);
     for i in 0..n {
         let nbrs = &neighborhoods[i];
-        let sum_lrd: f64 = nbrs.iter().map(|&o| lrd[o]).sum();
-        let score = (sum_lrd / (nbrs.len() as f64)) / lrd[i].max(1e-15);
+        let ri = avg_reach[i];
+        let inv_k = 1.0 / (nbrs.len() as f64);
+        let mut score = 0.0_f64;
+        for &o in nbrs {
+            let ro = avg_reach[o];
+            let ratio = if ri == 0.0 {
+                if ro == 0.0 { 1.0 } else { 0.0 }
+            } else {
+                ri / ro.max(1e-15 * ri)
+            };
+            score += ratio * inv_k;
+        }
         if !score.is_finite() {
             return Err(non_finite(i, "lof score overflow"));
         }
@@ -1687,32 +1856,61 @@ pub fn granger_causality_f_stat(
         }
     }
 
+    let inv_neff = 1.0 / (n_eff as f64);
+    let mean_y: f64 = target.iter().map(|&v| v * inv_neff).sum();
+    if !mean_y.is_finite() {
+        return Err(non_finite(0, "granger target mean overflow"));
+    }
+    let mut centered_y = Vec::with_capacity(n_eff);
+    for (idx, &v) in target.iter().enumerate() {
+        let cy = v - mean_y;
+        if !cy.is_finite() {
+            return Err(non_finite(idx, "granger centered target overflow"));
+        }
+        centered_y.push(cy);
+    }
+    let tss_norm = norm2_f64(&centered_y);
+    if !tss_norm.is_finite() {
+        return Err(non_finite(0, "granger TSS norm overflow"));
+    }
+
     let beta_r = qr_least_squares_f64(n_eff, cols_r, &mat_r, &target)?;
     let beta_u = qr_least_squares_f64(n_eff, cols_u, &mat_u, &target)?;
 
-    let mut rss_r = 0.0_f64;
-    let mut rss_u = 0.0_f64;
+    let mut res_r = Vec::with_capacity(n_eff);
+    let mut res_u = Vec::with_capacity(n_eff);
     for i in 0..n_eff {
         let pred_r = dot_f64(&mat_r[i * cols_r..(i + 1) * cols_r], &beta_r);
         let pred_u = dot_f64(&mat_u[i * cols_u..(i + 1) * cols_u], &beta_u);
         let er = target[i] - pred_r;
         let eu = target[i] - pred_u;
-        rss_r += er * er;
-        rss_u += eu * eu;
+        if !er.is_finite() || !eu.is_finite() {
+            return Err(non_finite(i, "granger residual overflow"));
+        }
+        res_r.push(er);
+        res_u.push(eu);
     }
-    if !rss_r.is_finite() || !rss_u.is_finite() {
-        return Err(non_finite(0, "granger RSS overflow"));
+    let res_r_norm = norm2_f64(&res_r);
+    let res_u_norm = norm2_f64(&res_u);
+    if !res_r_norm.is_finite() || !res_u_norm.is_finite() {
+        return Err(non_finite(0, "granger residual norm overflow"));
     }
-    if rss_u <= 1e-15 {
+    if tss_norm == 0.0 || res_u_norm <= 1e-11 * tss_norm {
         return Err(inv_arg(
             "granger_causality_f_stat degenerate zero unrestricted residual variance",
         ));
     }
 
+    let rss_r = res_r_norm * res_r_norm;
+    let rss_u = res_u_norm * res_u_norm;
+    if !rss_r.is_finite() || !rss_u.is_finite() {
+        return Err(non_finite(0, "granger RSS overflow"));
+    }
+
     let df2 = (n_eff - cols_u) as f64;
-    let f_num = (rss_r - rss_u).max(0.0) / (lag_p as f64);
-    let f_den = rss_u / df2;
-    let f_stat = f_num / f_den;
+    let ratio = res_r_norm / res_u_norm;
+    let rel_improve = ((ratio - 1.0) * (ratio + 1.0)).max(0.0);
+    let f_stat = rel_improve * (df2 / (lag_p as f64));
     if !f_stat.is_finite() {
         return Err(non_finite(0, "granger f_stat overflow"));
     }
@@ -1783,16 +1981,16 @@ pub struct SphericalVariogram {
 }
 
 #[inline]
-fn spherical_covariance(h: f64, vario: SphericalVariogram) -> f64 {
+fn spherical_covariance_norm(h: f64, vario: SphericalVariogram) -> f64 {
     if h == 0.0 {
-        return vario.sill;
+        return 1.0;
     }
     if h >= vario.range {
         return 0.0;
     }
     let hr = h / vario.range;
-    let structural = vario.sill - vario.nugget;
-    structural * (1.0 - 1.5 * hr + 0.5 * hr * hr * hr)
+    let structural_ratio = (1.0 - vario.nugget / vario.sill).clamp(0.0, 1.0);
+    structural_ratio * (1.0 - 1.5 * hr + 0.5 * hr * hr * hr)
 }
 
 /// 2D Ordinary Kriging with isotropic Spherical Variogram solving the $(N+1)\times(N+1)$ unbiasedness system.
@@ -1836,28 +2034,33 @@ pub fn ordinary_kriging_spherical_2d(
     let mut rhs = vec![0.0_f64; m];
 
     for i in 0..n {
-        sys[i * m + i] = vario.sill;
+        sys[i * m + i] = 1.0;
         sys[i * m + n] = 1.0;
         sys[n * m + i] = 1.0;
         for j in (i + 1)..n {
             let h = dist_l2_f64(&[sites[i].0, sites[i].1], &[sites[j].0, sites[j].1])?;
-            let cov = spherical_covariance(h, vario);
-            sys[i * m + j] = cov;
-            sys[j * m + i] = cov;
+            if h == 0.0 {
+                return Err(inv_arg(
+                    "ordinary_kriging_spherical_2d duplicate site coordinates",
+                ));
+            }
+            let cov_norm = spherical_covariance_norm(h, vario);
+            sys[i * m + j] = cov_norm;
+            sys[j * m + i] = cov_norm;
         }
         let h_q = dist_l2_f64(&[sites[i].0, sites[i].1], &[query.0, query.1])?;
-        rhs[i] = spherical_covariance(h_q, vario);
+        rhs[i] = spherical_covariance_norm(h_q, vario);
     }
     sys[n * m + n] = 0.0;
     rhs[n] = 1.0;
 
     let (sol, _) = lu_solve_f64(m, &sys, &rhs)?;
     let weights = &sol[..n];
-    let lagrange_lambda = sol[n];
+    let lagrange_norm = sol[n];
 
     let pred = dot_f64(weights, values);
-    let cov_dot = dot_f64(weights, &rhs[..n]);
-    let variance = (vario.sill - cov_dot - lagrange_lambda).max(0.0);
+    let cov_dot_norm = dot_f64(weights, &rhs[..n]);
+    let variance = (vario.sill * (1.0 - cov_dot_norm - lagrange_norm)).max(0.0);
     if !pred.is_finite() || !variance.is_finite() {
         return Err(non_finite(0, "kriging output overflow"));
     }
@@ -2188,5 +2391,170 @@ mod tests {
         assert!(kaplan_meier_survival(&[-0.1, 1.0], &[true, true]).is_err());
         assert!(granger_causality_f_stat(&[1.0; 7], &[2.0; 7], 2).is_err());
         assert!(local_outlier_factor_lof(3, 1, &[0.0, 1.0, 2.0], 3).is_err());
+    }
+
+    #[test]
+    fn adversarial_v9_ransac_kriging_lof_cqr_linucb_bandits_granger_and_pinball() {
+        // [II-C01a] RANSAC resists 1e308 gross y outlier without pre-trial full-dataset OLS overflow
+        let xs_out: Vec<f64> = (0..20).map(|i| (i as f64) * 0.5).collect();
+        let mut ys_out: Vec<f64> = xs_out.iter().map(|&x| 2.5 * x + 1.5).collect();
+        ys_out[5] = 1e308;
+        let (sl_out, ic_out, mask_out) =
+            ransac_line_fit_2d(&xs_out, &ys_out, 0.05, 150, 42).unwrap();
+        assert!((sl_out - 2.5).abs() < 1e-9);
+        assert!((ic_out - 1.5).abs() < 1e-9);
+        assert!(!mask_out[5] && mask_out.iter().filter(|&&b| b).count() == 19);
+
+        // [II-C01b] RANSAC fits 1e-13 micro-scale line with outlier
+        let xs_micro: Vec<f64> = (0..12).map(|i| (i as f64) * 1e-13).collect();
+        let mut ys_micro: Vec<f64> = xs_micro.iter().map(|&x| 2.5 * x + 1e-13).collect();
+        ys_micro[3] = 1e-9;
+        let (sl_m, ic_m, mask_m) =
+            ransac_line_fit_2d(&xs_micro, &ys_micro, 1e-15, 150, 77).unwrap();
+        assert!((sl_m - 2.5).abs() < 1e-8, "sl_m={sl_m}");
+        assert!((ic_m - 1e-13).abs() < 1e-21, "ic_m={ic_m}");
+        assert!(!mask_m[3] && mask_m.iter().filter(|&&b| b).count() == 11);
+
+        // [II-C02] Ordinary Kriging rejects duplicate sites and solves both sill=2e7 and sill=1e-15
+        let dup_sites = [(0.0, 0.0), (0.0, 0.0), (1.0, 1.0)];
+        let vario_unit = SphericalVariogram {
+            nugget: 0.0,
+            sill: 1.0,
+            range: 4.0,
+        };
+        assert!(ordinary_kriging_spherical_2d(&dup_sites, &[1.0, 2.0, 3.0], vario_unit, (0.5, 0.5)).is_err());
+
+        let sites = [(0.0, 0.0), (2.0, 0.0), (0.0, 2.0), (2.0, 2.0)];
+        let vals = [10.0, 20.0, 30.0, 40.0];
+        let (p_hi, v_hi) = ordinary_kriging_spherical_2d(
+            &sites,
+            &vals,
+            SphericalVariogram {
+                nugget: 0.0,
+                sill: 2e7,
+                range: 4.0,
+            },
+            (1.0, 1.0),
+        )
+        .unwrap();
+        let (p_lo, v_lo) = ordinary_kriging_spherical_2d(
+            &sites,
+            &vals,
+            SphericalVariogram {
+                nugget: 0.0,
+                sill: 1e-15,
+                range: 4.0,
+            },
+            (1.0, 1.0),
+        )
+        .unwrap();
+        assert!((p_hi - 25.0).abs() < 1e-10 && (p_lo - 25.0).abs() < 1e-10);
+        assert!(v_hi > 1e6 && v_lo > 1e-17 && ((v_hi / 2e7) - (v_lo / 1e-15)).abs() < 1e-11);
+
+        // [II-H05] LOF is 100% scale-invariant across 1e-18 to 1e20
+        let base_pts = vec![
+            0.0, 0.0, 0.1, 0.0, 0.0, 0.1, -0.1, 0.0, 0.0, -0.1, 5.0, 5.0,
+        ];
+        let lof_u = local_outlier_factor_lof(6, 2, &base_pts, 3).unwrap();
+        let pts_micro: Vec<f64> = base_pts.iter().map(|&v| v * 1e-18).collect();
+        let pts_macro: Vec<f64> = base_pts.iter().map(|&v| v * 1e20).collect();
+        let lof_micro = local_outlier_factor_lof(6, 2, &pts_micro, 3).unwrap();
+        let lof_macro = local_outlier_factor_lof(6, 2, &pts_macro, 3).unwrap();
+        for i in 0..6 {
+            assert!((lof_u[i] - lof_micro[i]).abs() < 1e-10);
+            assert!((lof_u[i] - lof_macro[i]).abs() < 1e-10);
+        }
+        assert!(lof_micro[5] > 10.0);
+
+        // [II-H07] Huber IRLS & Logistic Newton with 1e9-scale collinear features
+        let x_col = vec![
+            1.0, 1e9, 1e9, 1.0, 2e9, 2e9, 1.0, 3e9, 3e9, 1.0, 4e9, 4e9,
+        ];
+        let y_col = vec![2.0, 4.0, 6.0, 8.0];
+        let beta_col = huber_irls_linear_regression(4, 3, &x_col, &y_col, 1.0, 20).unwrap();
+        assert!(beta_col.iter().all(|v| v.is_finite()));
+        let (w_log, nll_log) =
+            logistic_regression_newton(4, 3, &x_col, &[0.0, 0.0, 1.0, 1.0], 0.0, 20).unwrap();
+        assert!(nll_log.is_finite() && w_log.iter().all(|v| v.is_finite()));
+
+        // [II-H09] CQR rejects crossed base quantiles and clamps negative-q_hat shrinkage at midpoint
+        assert!(
+            conformalized_quantile_regression_cqr(&[2.0], &[1.0], &[1.5], &[0.0], &[1.0], 0.2)
+                .is_err()
+        );
+        assert!(
+            conformalized_quantile_regression_cqr(&[0.0], &[2.0], &[1.0], &[3.0], &[2.0], 0.2)
+                .is_err()
+        );
+        let cal_lo = vec![0.0; 9];
+        let cal_hi = vec![10.0; 9];
+        let cal_y = vec![5.0; 9];
+        let (qh, intvs) = conformalized_quantile_regression_cqr(
+            &cal_lo,
+            &cal_hi,
+            &cal_y,
+            &[4.0, 0.0],
+            &[6.0, 20.0],
+            0.2,
+        )
+        .unwrap();
+        assert!((qh + 5.0).abs() < 1e-12);
+        assert_eq!(intvs[0], (5.0, 5.0)); // clamped at midpoint so lo <= hi!
+        assert_eq!(intvs[1], (5.0, 15.0));
+
+        // [II-H10] LinUCB rejects non-SPD / asymmetric a_inv and symmetrizes update
+        assert!(linucb_select_arm(2, &[vec![-1.0, 0.0, 0.0, 1.0]], &[vec![0.0; 2]], &[1.0, 1.0], 0.5).is_err());
+        assert!(linucb_select_arm(2, &[vec![1.0, 0.5, -0.5, 1.0]], &[vec![0.0; 2]], &[1.0, 1.0], 0.5).is_err());
+        assert!(linucb_select_arm(2, &[vec![1.0, 2.0, 2.0, 1.0]], &[vec![0.0; 2]], &[1.0, 0.0], 0.5).is_err());
+        let indef_3x3 = vec![1.0, 0.9, 0.9, 0.9, 1.0, -0.9, 0.9, -0.9, 1.0];
+        assert!(
+            linucb_select_arm(
+                3,
+                std::slice::from_ref(&indef_3x3),
+                &[vec![0.0; 3]],
+                &[-1.0, 0.7, 0.7],
+                0.5,
+            )
+            .is_err()
+        );
+        let mut bad_a = indef_3x3;
+        let mut bad_b = vec![0.0; 3];
+        assert!(linucb_sherman_morrison_update(3, &mut bad_a, &mut bad_b, &[-1.0, 0.7, 0.7], 1.0).is_err());
+
+        // [II-M13] UCB1 non-finite ucb guard & exact mu_star / p_star best_arm_share on micro-gaps
+        assert!(matches!(
+            ucb1_bandit_simulate(&[1e308, 0.0], 4, 1e308, 1),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
+        let ucb_gap = ucb1_bandit_simulate(&[0.0, 5e-13], 20, 0.5, 7).unwrap();
+        assert!((ucb_gap.best_arm_share - (ucb_gap.pull_counts[1] as f64) / 20.0).abs() < 1e-15);
+        assert!(ucb_gap.best_arm_share < 1.0);
+        let ts_gap = thompson_bernoulli_bandit_simulate(&[0.5, 0.5 + 5e-13], 20, 7).unwrap();
+        assert!((ts_gap.best_arm_share - (ts_gap.pull_counts[1] as f64) / 20.0).abs() < 1e-15);
+
+        // [II-M14] Granger scale-relative residual guard: micro 1e-12 succeeds, macro deterministic fails
+        let mut rng = PhiloxStream64::new(55, 11);
+        let mut gx = vec![0.0; 40];
+        let mut gy = vec![0.0; 40];
+        for i in 1..40 {
+            gx[i] = 0.4 * gx[i - 1] + 1e-12 * rng.next_normal();
+            gy[i] = 0.3 * gy[i - 1] + 0.8 * gx[i - 1] + 0.3e-12 * rng.next_normal();
+        }
+        let (_, _, f_micro) = granger_causality_f_stat(&gx, &gy, 1).unwrap();
+        assert!(f_micro > 10.0);
+
+        let gx_det: Vec<f64> = (0..20).map(|i| ((i as f64) * 0.7).sin() * 1e8).collect();
+        let mut gy_det = vec![0.0; 20];
+        for i in 1..20 {
+            gy_det[i] = 0.5 * gy_det[i - 1] + 2.0 * gx_det[i - 1];
+        }
+        assert!(granger_causality_f_stat(&gx_det, &gy_det, 1).is_err());
+
+        // [II-L17c] Pinball linear fit recovers slope on micro-scale 1e-18 x spread
+        let px = [-2e-18, -1e-18, 0.0, 1e-18, 2e-18];
+        let py: Vec<f64> = px.iter().map(|&x| 3.0 * x + 1e-18).collect();
+        let (p_slope, p_ic) = quantile_pinball_linear_fit(&px, &py, 0.5, 0.3, 600).unwrap();
+        assert!((p_slope - 3.0).abs() < 0.05, "p_slope={p_slope}");
+        assert!((p_ic - 1e-18).abs() < 1e-19, "p_ic={p_ic}");
     }
 }

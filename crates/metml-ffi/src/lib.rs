@@ -149,7 +149,7 @@ unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> Result<&'a str, i32> {
     Ok(s)
 }
 
-/// Return packed ABI version `(major << 16) | (minor << 8) | patch` (`0x0000_0800` for v0.8.0).
+/// Return packed ABI version `(major << 16) | (minor << 8) | patch` (`0x0000_0900` for v0.9.0).
 #[no_mangle]
 pub extern "C" fn axiom_abi_version() -> u32 {
     AXIOM_ABI_VERSION
@@ -543,26 +543,34 @@ pub unsafe extern "C" fn axiom_weather_multichannel_sfno_demo(
             y_out.extend_from_slice(&f1);
         }
         let climo = vec![0.0f64; total];
-        let Ok(mut model) = MultiChannelSfno::new(grid, n_channels, l_max) else {
-            return AXIOM_ERR_INVALID_ARG;
-        };
-        let Ok(first) = model.train_step(&x_in, &y_out, &climo, 0.8, 2.0) else {
-            return AXIOM_ERR_INVALID_ARG;
-        };
-        let mut last = first.clone();
-        for _ in 1..steps {
-            match model.train_step(&x_in, &y_out, &climo, 0.8, 2.0) {
-                Ok(m) => last = m,
-                Err(_) => return AXIOM_ERR_INVALID_ARG,
+        let run_res = (|| -> Result<(f64, f64, f64), AxiomError> {
+            let mut model = MultiChannelSfno::new(grid, n_channels, l_max)?;
+            let first = model.train_step(&x_in, &y_out, &climo, 0.8, 2.0)?;
+            let mut last = first.clone();
+            for _ in 1..steps {
+                last = model.train_step(&x_in, &y_out, &climo, 0.8, 2.0)?;
+            }
+            Ok((first.mean_rmse, last.mean_rmse, last.mean_acc))
+        })();
+        let code = map_sfno_err_code(&run_res);
+        if let (AXIOM_OK, Ok((r0, r1, acc))) = (code, run_res) {
+            unsafe {
+                core::ptr::write(out_initial_rmse, r0);
+                core::ptr::write(out_final_rmse, r1);
+                core::ptr::write(out_final_acc, acc);
             }
         }
-        unsafe {
-            core::ptr::write(out_initial_rmse, first.mean_rmse);
-            core::ptr::write(out_final_rmse, last.mean_rmse);
-            core::ptr::write(out_final_acc, last.mean_acc);
-        }
-        AXIOM_OK
+        code
     })
+}
+
+#[inline]
+fn map_sfno_err_code(res: &Result<(f64, f64, f64), AxiomError>) -> i32 {
+    match res {
+        Ok((r0, r1, acc)) if r0.is_finite() && r1.is_finite() && acc.is_finite() => AXIOM_OK,
+        Ok(_) | Err(AxiomError::NonFiniteDetected { .. }) => AXIOM_ERR_NON_FINITE,
+        Err(_) => AXIOM_ERR_INVALID_ARG,
+    }
 }
 
 #[cfg(test)]
@@ -729,5 +737,36 @@ mod tests {
             },
             AXIOM_ERR_INVALID_ARG
         );
+    }
+
+    #[test]
+    fn adversarial_ffi_sfno_demo_non_finite_mapping_and_metric_finiteness() {
+        assert_eq!(
+            map_sfno_err_code(&Err(AxiomError::NonFiniteDetected {
+                index: 0,
+                detail: "sfno".to_string(),
+            })),
+            AXIOM_ERR_NON_FINITE
+        );
+        assert_eq!(
+            map_sfno_err_code(&Ok((1.0, f64::NAN, 0.9))),
+            AXIOM_ERR_NON_FINITE
+        );
+        assert_eq!(
+            map_sfno_err_code(&Ok((1.0, 0.5, f64::INFINITY))),
+            AXIOM_ERR_NON_FINITE
+        );
+        assert_eq!(
+            map_sfno_err_code(&Err(AxiomError::InvalidArgument("bad".to_string()))),
+            AXIOM_ERR_INVALID_ARG
+        );
+
+        let (mut r0, mut r1, mut acc) = (f64::NAN, f64::NAN, f64::NAN);
+        let rc = unsafe {
+            axiom_weather_multichannel_sfno_demo(2, 8, 16, 4, 10, &mut r0, &mut r1, &mut acc)
+        };
+        assert_eq!(rc, AXIOM_OK);
+        assert!(r0.is_finite() && r1.is_finite() && acc.is_finite());
+        assert!(r1 < r0);
     }
 }

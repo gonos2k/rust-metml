@@ -373,7 +373,11 @@ fn lower_cuda_or_hip(
     let bn = schedule.block_n.max(1);
     let bk = schedule.block_k.max(1);
     let threads = tx_dim * ty_dim;
-    let swz = schedule.swizzle_xor_bits.min(5);
+    let red_start = threads.next_power_of_two() / 2;
+    let swz = schedule
+        .swizzle_xor_bits
+        .min(5)
+        .min(bk.trailing_zeros() as usize);
 
     let mut s = String::new();
     if target == CodegenTarget::Hip {
@@ -499,8 +503,8 @@ fn lower_cuda_or_hip(
     }}
     s_max[tid] = local_max;
     __syncthreads();
-    for (int stride = {threads} / 2; stride > 0; stride >>= 1) {{
-        if (tid < stride) s_max[tid] = fmaxf(s_max[tid], s_max[tid + stride]);
+    for (int stride = {red_start}; stride > 0; stride >>= 1) {{
+        if (tid < stride && tid + stride < {threads}) s_max[tid] = fmaxf(s_max[tid], s_max[tid + stride]);
         __syncthreads();
     }}
     float row_max = s_max[0];
@@ -510,8 +514,8 @@ fn lower_cuda_or_hip(
     }}
     s_sum[tid] = local_sum;
     __syncthreads();
-    for (int stride = {threads} / 2; stride > 0; stride >>= 1) {{
-        if (tid < stride) s_sum[tid] += s_sum[tid + stride];
+    for (int stride = {red_start}; stride > 0; stride >>= 1) {{
+        if (tid < stride && tid + stride < {threads}) s_sum[tid] += s_sum[tid + stride];
         __syncthreads();
     }}
     float inv_sum = (s_sum[0] > 0.0f) ? (1.0f / s_sum[0]) : 0.0f;
@@ -729,6 +733,7 @@ fn emit_cuda_rmsnorm_stage(
     eps: f32,
     threads: usize,
 ) {
+    let red_start = threads.next_power_of_two() / 2;
     let (res_param, val_expr) = match residual {
         Some(rv) => (
             format!("    const float* __restrict__ {rv},\n"),
@@ -755,8 +760,8 @@ fn emit_cuda_rmsnorm_stage(
     }}
     s_sq[tid] = local_sq;
     __syncthreads();
-    for (int stride = {threads} / 2; stride > 0; stride >>= 1) {{
-        if (tid < stride) s_sq[tid] += s_sq[tid + stride];
+    for (int stride = {red_start}; stride > 0; stride >>= 1) {{
+        if (tid < stride && tid + stride < {threads}) s_sq[tid] += s_sq[tid + stride];
         __syncthreads();
     }}
     float inv_rms = rsqrtf(s_sq[0] / (float)cols + {eps:.9e}f);
@@ -779,7 +784,11 @@ fn lower_wgsl(
     let bn = schedule.block_n.max(1);
     let bk = schedule.block_k.max(1);
     let threads = tx_dim * ty_dim;
-    let swz = schedule.swizzle_xor_bits.min(5);
+    let red_start = threads.next_power_of_two() / 2;
+    let swz = schedule
+        .swizzle_xor_bits
+        .min(5)
+        .min(bk.trailing_zeros() as usize);
 
     let mut s = String::new();
     let _ = writeln!(
@@ -1006,8 +1015,8 @@ fn {fn_name}(@builtin(workgroup_id) wgid: vec3<u32>, @builtin(local_invocation_i
     for (var j: u32 = tid; j < dims.N; j += {threads}u) {{ m = max(m, {x}[row * dims.N + j]); }}
     wg_reduce[tid] = m;
     workgroupBarrier();
-    for (var st: u32 = {threads}u / 2u; st > 0u; st >>= 1u) {{
-        if (tid < st) {{ wg_reduce[tid] = max(wg_reduce[tid], wg_reduce[tid + st]); }}
+    for (var stride: u32 = {red_start}u; stride > 0u; stride >>= 1u) {{
+        if (tid < stride && tid + stride < {threads}u) {{ wg_reduce[tid] = max(wg_reduce[tid], wg_reduce[tid + stride]); }}
         workgroupBarrier();
     }}
     let row_max = wg_reduce[0];
@@ -1015,8 +1024,8 @@ fn {fn_name}(@builtin(workgroup_id) wgid: vec3<u32>, @builtin(local_invocation_i
     for (var j: u32 = tid; j < dims.N; j += {threads}u) {{ sm += exp({x}[row * dims.N + j] - row_max); }}
     wg_reduce[tid] = sm;
     workgroupBarrier();
-    for (var st: u32 = {threads}u / 2u; st > 0u; st >>= 1u) {{
-        if (tid < st) {{ wg_reduce[tid] += wg_reduce[tid + st]; }}
+    for (var stride: u32 = {red_start}u; stride > 0u; stride >>= 1u) {{
+        if (tid < stride && tid + stride < {threads}u) {{ wg_reduce[tid] += wg_reduce[tid + stride]; }}
         workgroupBarrier();
     }}
     let inv_s = select(0.0, 1.0 / wg_reduce[0], wg_reduce[0] > 0.0);
@@ -1043,6 +1052,7 @@ fn emit_wgsl_rmsnorm_stage(
     eps: f32,
     threads: usize,
 ) {
+    let red_start = threads.next_power_of_two() / 2;
     let val_expr = match residual {
         Some(rv) => format!("{x_name}[row * dims.N + j] + {rv}[row * dims.N + j]"),
         None => format!("{x_name}[row * dims.N + j]"),
@@ -1061,8 +1071,8 @@ fn {fn_name}(@builtin(workgroup_id) wgid: vec3<u32>, @builtin(local_invocation_i
     }}
     wg_reduce[tid] = sq;
     workgroupBarrier();
-    for (var st: u32 = {threads}u / 2u; st > 0u; st >>= 1u) {{
-        if (tid < st) {{ wg_reduce[tid] += wg_reduce[tid + st]; }}
+    for (var stride: u32 = {red_start}u; stride > 0u; stride >>= 1u) {{
+        if (tid < stride && tid + stride < {threads}u) {{ wg_reduce[tid] += wg_reduce[tid + stride]; }}
         workgroupBarrier();
     }}
     let inv_rms = inverseSqrt(wg_reduce[0] / f32(dims.N) + {eps:.9e});
@@ -1085,7 +1095,11 @@ fn lower_metal(
     let bn = schedule.block_n.max(1);
     let bk = schedule.block_k.max(1);
     let threads = tx_dim * ty_dim;
-    let swz = schedule.swizzle_xor_bits.min(5);
+    let red_start = threads.next_power_of_two() / 2;
+    let swz = schedule
+        .swizzle_xor_bits
+        .min(5)
+        .min(bk.trailing_zeros() as usize);
 
     let mut s = String::new();
     let _ = writeln!(
@@ -1240,8 +1254,8 @@ fn lower_metal(
     for (uint j = tid; j < dims.y; j += {threads}u) {{ float v = {x}[row * dims.y + j]; sq = fma(v, v, sq); }}
     s_sq[tid] = sq;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint st = {threads}u / 2u; st > 0u; st >>= 1u) {{
-        if (tid < st) s_sq[tid] += s_sq[tid + st];
+    for (uint stride = {red_start}u; stride > 0u; stride >>= 1u) {{
+        if (tid < stride && tid + stride < {threads}u) s_sq[tid] += s_sq[tid + stride];
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }}
     float inv_rms = rsqrt(s_sq[0] / float(dims.y) + {eps:.9e}f);
@@ -1281,8 +1295,8 @@ fn lower_metal(
     }}
     s_sq[tid] = sq;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint st = {threads}u / 2u; st > 0u; st >>= 1u) {{
-        if (tid < st) s_sq[tid] += s_sq[tid + st];
+    for (uint stride = {red_start}u; stride > 0u; stride >>= 1u) {{
+        if (tid < stride && tid + stride < {threads}u) s_sq[tid] += s_sq[tid + stride];
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }}
     float inv_rms = rsqrt(s_sq[0] / float(dims.y) + {eps:.9e}f);
@@ -1343,8 +1357,8 @@ fn lower_metal(
     for (uint j = tid; j < dims.y; j += {threads}u) {{ m = max(m, {x}[row * dims.y + j]); }}
     s_red[tid] = m;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint st = {threads}u / 2u; st > 0u; st >>= 1u) {{
-        if (tid < st) s_red[tid] = max(s_red[tid], s_red[tid + st]);
+    for (uint stride = {red_start}u; stride > 0u; stride >>= 1u) {{
+        if (tid < stride && tid + stride < {threads}u) s_red[tid] = max(s_red[tid], s_red[tid + stride]);
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }}
     float row_max = s_red[0];
@@ -1352,8 +1366,8 @@ fn lower_metal(
     for (uint j = tid; j < dims.y; j += {threads}u) {{ sm += exp({x}[row * dims.y + j] - row_max); }}
     s_red[tid] = sm;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint st = {threads}u / 2u; st > 0u; st >>= 1u) {{
-        if (tid < st) s_red[tid] += s_red[tid + st];
+    for (uint stride = {red_start}u; stride > 0u; stride >>= 1u) {{
+        if (tid < stride && tid + stride < {threads}u) s_red[tid] += s_red[tid + stride];
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }}
     float inv_s = (s_red[0] > 0.0f) ? (1.0f / s_red[0]) : 0.0f;
@@ -1521,13 +1535,13 @@ mod tests {
             Err(AxiomError::IrError(_))
         ));
 
-        // [II-C05] GPU kernel emitters must clamp swizzle_xor_bits <= 5 to prevent >=32-bit shift UB
+        // [II-C05 & II-H11] GPU kernel emitters must clamp swizzle_xor_bits <= min(5, bk.trailing_zeros())
         let mut g_mm = IrGraph::new();
         let a = g_mm.add_input("a", vec![4, 4], DType::F32);
         let b = g_mm.add_input("b", vec![4, 4], DType::F32);
         let c = g_mm.matmul(a, b).unwrap();
         g_mm.set_outputs(vec![c]);
-        let sched_bad = TileSchedule {
+        let sched_bk16 = TileSchedule {
             block_m: 32,
             block_n: 32,
             block_k: 16,
@@ -1535,19 +1549,132 @@ mod tests {
             swizzle_xor_bits: 64,
             double_buffer_stages: 1,
         };
+        let sched_bk64 = TileSchedule {
+            block_k: 64,
+            ..sched_bk16
+        };
+        let sched_bk12 = TileSchedule {
+            block_k: 12,
+            swizzle_xor_bits: 5,
+            ..sched_bk16
+        };
         for target in [
             CodegenTarget::Cuda,
             CodegenTarget::Wgsl,
             CodegenTarget::Metal,
             CodegenTarget::Hip,
         ] {
-            let k = lower_to_target(&g_mm, sched_bad, target);
-            assert!(k.source.contains("swizzle_xor=5"));
-            assert!(!k.source.contains("<< 64"));
+            let k16 = lower_to_target(&g_mm, sched_bk16, target);
+            assert!(k16.source.contains("swizzle_xor=4"));
+            assert!(!k16.source.contains("<< 64"));
+
+            let k64 = lower_to_target(&g_mm, sched_bk64, target);
+            assert!(k64.source.contains("swizzle_xor=5"));
+
+            // bk=12 has trailing_zeros=2 -> swz=2 guarantees XOR is a bijection on 0..12
+            let k12 = lower_to_target(&g_mm, sched_bk12, target);
+            assert!(k12.source.contains("swizzle_xor=2"));
+        }
+
+        // Verify bijectivity of `(ac ^ (ar & ((1 << swz) - 1))) % bk` for every non-power-of-two bk
+        for bk in 1..=40usize {
+            let swz = 5usize.min(bk.trailing_zeros() as usize);
+            let mask = (1usize << swz) - 1;
+            for ar in 0..64usize {
+                let mut seen = vec![false; bk];
+                for ac in 0..bk {
+                    let mapped = (ac ^ (ar & mask)) % bk;
+                    assert!(!seen[mapped], "swizzle collision at bk={bk}, ar={ar}, ac={ac}");
+                    seen[mapped] = true;
+                }
+            }
         }
 
         // [II-L02] Sparse vs dense heuristic handles 10^10 x 10^10 without usize multiplication overflow
         let kind = choose_sparse_vs_dense_heuristic(10_000_000_000, 10_000_000_000, &[8, 8, 8, 8]);
         assert_eq!(kind, "ELLPACK_SIMD");
+    }
+
+    #[test]
+    fn adversarial_non_power_of_two_gpu_reductions_cover_all_threads() {
+        let mut g = IrGraph::new();
+        let x = g.add_input("x", vec![4, 8], DType::F32);
+        let r = g.add_input("r", vec![4, 8], DType::F32);
+        let w = g.add_input("w", vec![8], DType::F32);
+        let add_node = g.add(x, r).unwrap();
+        let rn_fused = g.rmsnorm(add_node, w, 1e-5);
+        let rn_plain = g.rmsnorm(x, w, 1e-5);
+        let sm = g.softmax(rn_plain);
+        let out = g.add(rn_fused, sm).unwrap();
+        g.set_outputs(vec![out]);
+        let (opt, _) = optimize_graph(&g);
+
+        // Non-power-of-two threads_per_block = 48 -> next_power_of_two()/2 = 32
+        let sched48 = TileSchedule {
+            block_m: 24,
+            block_n: 32,
+            block_k: 16,
+            threads_per_block: 48,
+            swizzle_xor_bits: 3,
+            double_buffer_stages: 1,
+        };
+        for (target, expected_init, expected_guard) in [
+            (
+                CodegenTarget::Cuda,
+                "for (int stride = 32; stride > 0; stride >>= 1)",
+                "if (tid < stride && tid + stride < 48)",
+            ),
+            (
+                CodegenTarget::Hip,
+                "for (int stride = 32; stride > 0; stride >>= 1)",
+                "if (tid < stride && tid + stride < 48)",
+            ),
+            (
+                CodegenTarget::Wgsl,
+                "for (var stride: u32 = 32u; stride > 0u; stride >>= 1u)",
+                "if (tid < stride && tid + stride < 48u)",
+            ),
+            (
+                CodegenTarget::Metal,
+                "for (uint stride = 32u; stride > 0u; stride >>= 1u)",
+                "if (tid < stride && tid + stride < 48u)",
+            ),
+        ] {
+            let k = lower_to_target(&opt, sched48, target);
+            assert!(
+                k.source.contains(expected_init),
+                "{target:?} missing {expected_init} in:\n{}",
+                k.source
+            );
+            assert!(
+                k.source.contains(expected_guard),
+                "{target:?} missing {expected_guard} in:\n{}",
+                k.source
+            );
+        }
+
+        // Simulate tree reduction with threads = 48 to verify exact sum across all 48 lanes
+        let threads = 48usize;
+        let mut s_buf: Vec<u32> = (1..=threads as u32).collect();
+        let expected_sum: u32 = s_buf.iter().sum();
+        let mut stride = threads.next_power_of_two() / 2;
+        while stride > 0 {
+            for tid in 0..threads {
+                if tid < stride && tid + stride < threads {
+                    s_buf[tid] += s_buf[tid + stride];
+                }
+            }
+            stride >>= 1;
+        }
+        assert_eq!(s_buf[0], expected_sum);
+    }
+
+    #[test]
+    #[should_panic(expected = "IrGraph::rmsnorm requires finite eps > 0")]
+    fn adversarial_ir_rmsnorm_rejects_zero_eps() {
+        let mut g = IrGraph::new();
+        let x = g.add_input("x", vec![2, 4], DType::F32);
+        let w = g.add_input("w", vec![4], DType::F32);
+        let _ = g.rmsnorm(x, w, 0.0);
     }
 }

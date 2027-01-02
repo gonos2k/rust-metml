@@ -252,11 +252,7 @@ fn p067_avx512f_multithreaded_gemm_accuracy() -> UseCaseResult {
     let mut c_simd = vec![0.0f32; m * n];
     matmul_f32_scalar(&a, &b, &mut c_ref, m, k, n);
     matmul_f32(&a, &b, &mut c_simd, m, k, n);
-    let max_diff = c_ref
-        .iter()
-        .zip(&c_simd)
-        .map(|(x, y)| (x - y).abs())
-        .fold(0.0f32, f32::max);
+    let max_diff = super::max_nan_f32(c_ref.iter().zip(&c_simd).map(|(x, y)| (x - y).abs()));
     UseCaseResult::new(
         "P067",
         "7. 하드웨어 PAL/HAL·SIMD·AMP",
@@ -452,7 +448,7 @@ fn p077_sparse_graph_laplacian_heat_diffusion() -> UseCaseResult {
     for _ in 0..40 {
         u = step_mat.spmv(&u).unwrap();
     }
-    let max_dev = u.iter().map(|&v| (v - 10.0).abs()).fold(0.0f32, f32::max);
+    let max_dev = super::max_nan_f32(u.iter().map(|&v| (v - 10.0).abs()));
     UseCaseResult::new(
         "P077",
         "8. 타입스테이트 텐서·희소행렬",

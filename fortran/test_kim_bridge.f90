@@ -1,4 +1,4 @@
-! Fortran 2008 integration test verifying KIM-style NWP interoperability with `libmetml_ffi` (v0.8).
+! Fortran 2008 integration test verifying KIM-style NWP interoperability with `libmetml_ffi` (v0.9).
 program test_kim_bridge
   use, intrinsic :: iso_c_binding
   use axiom_metml_mod

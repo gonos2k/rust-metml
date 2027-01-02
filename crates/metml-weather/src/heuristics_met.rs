@@ -126,23 +126,44 @@ pub fn trec_optical_flow_nowcast_heuristic(
     cols: usize,
     max_shift: isize,
 ) -> ((isize, isize), f64, Vec<f64>) {
-    assert_eq!(frame_t0.len(), rows * cols);
-    assert_eq!(frame_t1.len(), rows * cols);
+    assert!(
+        (0..isize::MAX).contains(&max_shift),
+        "trec_optical_flow_nowcast_heuristic requires 0 <= max_shift < isize::MAX"
+    );
+    let n_cells = rows
+        .checked_mul(cols)
+        .filter(|&n| {
+            n <= (isize::MAX as usize) / core::mem::size_of::<f64>()
+                && rows <= isize::MAX as usize
+                && cols <= isize::MAX as usize
+        })
+        .expect("trec_optical_flow_nowcast_heuristic rows * cols overflow");
+    assert_eq!(frame_t0.len(), n_cells);
+    assert_eq!(frame_t1.len(), n_cells);
+
+    let rows_i = rows as isize;
+    let cols_i = cols as isize;
+    let eff_r_shift = max_shift.min(rows_i);
+    let eff_c_shift = max_shift.min(cols_i);
 
     let mut best_shift = (0isize, 0isize);
     let mut best_corr = f64::NEG_INFINITY;
 
-    for dr in -max_shift..=max_shift {
-        for dc in -max_shift..=max_shift {
+    for dr in -eff_r_shift..=eff_r_shift {
+        for dc in -eff_c_shift..=eff_c_shift {
             let mut pairs = Vec::new();
-            for r in 0..rows as isize {
-                let r1 = r + dr;
-                if r1 < 0 || r1 >= rows as isize {
+            for r in 0..rows_i {
+                let Some(r1) = r.checked_add(dr) else {
+                    continue;
+                };
+                if r1 < 0 || r1 >= rows_i {
                     continue;
                 }
-                for c in 0..cols as isize {
-                    let c1 = c + dc;
-                    if c1 < 0 || c1 >= cols as isize {
+                for c in 0..cols_i {
+                    let Some(c1) = c.checked_add(dc) else {
+                        continue;
+                    };
+                    if c1 < 0 || c1 >= cols_i {
                         continue;
                     }
                     pairs.push((
@@ -173,15 +194,19 @@ pub fn trec_optical_flow_nowcast_heuristic(
         }
     }
 
-    let mut forecast_t2 = vec![0.0f64; rows * cols];
-    for r in 0..rows as isize {
-        let src_r = r - best_shift.0;
-        if src_r < 0 || src_r >= rows as isize {
+    let mut forecast_t2 = vec![0.0f64; n_cells];
+    for r in 0..rows_i {
+        let Some(src_r) = r.checked_sub(best_shift.0) else {
+            continue;
+        };
+        if src_r < 0 || src_r >= rows_i {
             continue;
         }
-        for c in 0..cols as isize {
-            let src_c = c - best_shift.1;
-            if src_c < 0 || src_c >= cols as isize {
+        for c in 0..cols_i {
+            let Some(src_c) = c.checked_sub(best_shift.1) else {
+                continue;
+            };
+            if src_c < 0 || src_c >= cols_i {
                 continue;
             }
             forecast_t2[(r as usize) * cols + (c as usize)] =

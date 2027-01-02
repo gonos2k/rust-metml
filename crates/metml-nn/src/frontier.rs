@@ -870,11 +870,11 @@ impl DiTBlockAdaLnZero {
         let (gamma, rest) = mod_params.split_at(d);
         let (beta, alpha) = rest.split_at(d);
 
-        let mean = x.iter().sum::<f32>() / (d as f32);
-        let var = x.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / (d as f32);
-        let inv_std = 1.0 / (var + 1e-5).sqrt();
+        let mean_sq =
+            (x.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>() / (d as f64)) as f32;
+        let inv_rms = 1.0 / (mean_sq + 1e-5).sqrt();
         let normed: Vec<f32> = (0..d)
-            .map(|i| ((x[i] - mean) * inv_std) * (1.0 + gamma[i]) + beta[i])
+            .map(|i| (x[i] * inv_rms) * (1.0 + gamma[i]) + beta[i])
             .collect();
 
         let mut h = vec![0.0f32; 2 * d];
@@ -1507,5 +1507,29 @@ mod tests {
             last_mse = sum / 5.0;
         }
         assert!(last_mse < 1e-3, "KAN MSE={last_mse}");
+    }
+
+    #[test]
+    fn adversarial_dit_adaln_forward_matches_forward_on_tape_rmsnorm() {
+        let mut dit = DiTBlockAdaLnZero::new(8, 4, 2027);
+        for (i, w) in dit.w_adaln.iter_mut().enumerate() {
+            *w = ((i as f32) * 0.37).sin() * 0.4;
+        }
+        // Non-zero mean input so RMSNorm vs mean-subtracting LayerNorm would diverge if inconsistent
+        let x = [1.5f32, 2.2, 0.8, 3.1, 1.9, 2.7, 1.2, 2.4];
+        let c = [0.6f32, -0.4, 0.9, 0.25];
+        let y_eager = dit.forward(&x, &c).unwrap();
+
+        let mut tape = Tape::new();
+        let vx = tape.leaf_vec(x.to_vec(), vec![1, 8]);
+        let vc = tape.leaf_vec(c.to_vec(), vec![1, 4]);
+        let vy = dit.forward_on_tape(&mut tape, vx, vc).unwrap();
+        let y_tape = tape.value(vy);
+        for (a, b) in y_eager.iter().zip(y_tape.iter()) {
+            assert!(
+                (a - b).abs() < 1e-5,
+                "DiT eager vs Tape RMSNorm mismatch: {a} vs {b}"
+            );
+        }
     }
 }

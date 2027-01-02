@@ -46,13 +46,7 @@ const CAT30: &str = "30. 지구시스템 초융합·보안원격탐사·400문�
 
 #[inline]
 fn max_nan(it: impl IntoIterator<Item = f64>) -> f64 {
-    it.into_iter().fold(0.0_f64, |acc, x| {
-        if acc.is_nan() || x.is_nan() {
-            f64::NAN
-        } else {
-            acc.max(x)
-        }
-    })
+    super::max_nan_f64(it)
 }
 
 pub fn run_p369_to_p400() -> Vec<UseCaseResult> {

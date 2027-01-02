@@ -85,7 +85,7 @@ fn transpose_f64(m: usize, n: usize, a: &[f64]) -> Vec<f64> {
 // 1. Dense Matrix Decompositions: LU, Cholesky, Householder QR, Jacobi Eigen, SVD
 // ============================================================================
 
-/// Partial-pivoting Gaussian Elimination (`PA = LU`) solving `A x = b`.
+/// Row-equilibrated scaled partial-pivoting Gaussian Elimination (`PA = LU`) solving `A x = b`.
 /// Returns `(solution_x, det_a)`.
 pub fn lu_solve_f64(n: usize, a: &[f64], b: &[f64]) -> AxiomResult<(Vec<f64>, f64)> {
     let nn = checked_mat_len(n, n)?;
@@ -95,63 +95,124 @@ pub fn lu_solve_f64(n: usize, a: &[f64], b: &[f64]) -> AxiomResult<(Vec<f64>, f6
     ensure_finite(a, "lu_solve_f64 A")?;
     ensure_finite(b, "lu_solve_f64 b")?;
 
-    let a_max = a.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-    if !a_max.is_finite() || a_max <= 0.0 {
-        return Err(inv_arg("lu_solve_f64 singular or near-singular matrix"));
-    }
-
     let mut lu = a.to_vec();
     let mut rhs = b.to_vec();
-    let mut det_sign = 1.0_f64;
-    let piv_thresh = 1e-14 * a_max;
-
-    for k in 0..n {
-        if !lu[k * n + k].is_finite() {
-            return Err(AxiomError::NonFiniteDetected {
-                index: k * n + k,
-                detail: "lu_solve_f64 elimination overflow".to_string(),
-            });
+    let mut row_max = vec![0.0_f64; n];
+    for r in 0..n {
+        let mut rm = 0.0_f64;
+        for c in 0..n {
+            rm = rm.max(lu[r * n + c].abs());
         }
-        let mut piv_row = k;
-        let mut max_val = lu[k * n + k].abs();
-        for r in (k + 1)..n {
-            let entry = lu[r * n + k];
+        if !rm.is_finite() || rm == 0.0 {
+            return Err(inv_arg("lu_solve_f64 singular or near-singular matrix"));
+        }
+        row_max[r] = rm;
+    }
+
+    let mut det_sign = 1.0_f64;
+
+    for col in 0..n {
+        let mut piv = col;
+        let mut best_ratio = -1.0_f64;
+        for r in col..n {
+            let entry = lu[r * n + col];
             if !entry.is_finite() {
                 return Err(AxiomError::NonFiniteDetected {
-                    index: r * n + k,
+                    index: r * n + col,
                     detail: "lu_solve_f64 elimination overflow".to_string(),
                 });
             }
-            let v = entry.abs();
-            if v > max_val {
-                max_val = v;
-                piv_row = r;
+            let ratio = entry.abs() / row_max[r];
+            if !ratio.is_finite() {
+                return Err(AxiomError::NonFiniteDetected {
+                    index: r * n + col,
+                    detail: "lu_solve_f64 scaled pivot ratio overflow".to_string(),
+                });
+            }
+            if ratio > best_ratio {
+                best_ratio = ratio;
+                piv = r;
             }
         }
-        if !max_val.is_finite() || max_val < piv_thresh {
+        if lu[piv * n + col].abs() < 1e-14 * row_max[piv] {
             return Err(inv_arg("lu_solve_f64 singular or near-singular matrix"));
         }
-        if piv_row != k {
+        if piv != col {
             for c in 0..n {
-                lu.swap(k * n + c, piv_row * n + c);
+                lu.swap(col * n + c, piv * n + c);
             }
-            rhs.swap(k, piv_row);
+            rhs.swap(col, piv);
+            row_max.swap(col, piv);
             det_sign = -det_sign;
         }
-        let piv = lu[k * n + k];
-        for i in (k + 1)..n {
-            let factor = lu[i * n + k] / piv;
-            lu[i * n + k] = factor;
-            for j in (k + 1)..n {
-                lu[i * n + j] -= factor * lu[k * n + j];
+        let piv_val = lu[col * n + col];
+        for i in (col + 1)..n {
+            let factor = lu[i * n + col] / piv_val;
+            if !factor.is_finite() {
+                return Err(AxiomError::NonFiniteDetected {
+                    index: i * n + col,
+                    detail: "lu_solve_f64 multiplier overflow".to_string(),
+                });
             }
-            rhs[i] -= factor * rhs[k];
+            lu[i * n + col] = factor;
+            for j in (col + 1)..n {
+                lu[i * n + j] -= factor * lu[col * n + j];
+            }
+            rhs[i] -= factor * rhs[col];
+            if !rhs[i].is_finite() {
+                return Err(AxiomError::NonFiniteDetected {
+                    index: i,
+                    detail: "lu_solve_f64 rhs elimination overflow".to_string(),
+                });
+            }
         }
     }
 
     let mut det = det_sign;
     for i in 0..n {
         det *= lu[i * n + i];
+    }
+    if !det.is_finite() || det == 0.0 {
+        // Recover exact finite determinant on multi-scale matrices (e.g. diag(1e200, 1e200, 1e-300))
+        // when intermediate partial products overflow or underflow.
+        let mut m_prod = det_sign;
+        let mut exp_sum: i64 = 0;
+        for i in 0..n {
+            let d = lu[i * n + i];
+            let bits = d.to_bits();
+            let sign = if (bits >> 63) != 0 { -1.0 } else { 1.0 };
+            let raw_exp = ((bits >> 52) & 0x7FF) as i32;
+            let (m_i, e_i) = if raw_exp == 0 {
+                let norm = d.abs() * 18_446_744_073_709_551_616.0;
+                let nb = norm.to_bits();
+                let ne = ((nb >> 52) & 0x7FF) as i32 - 64;
+                (
+                    sign * f64::from_bits(0x3FE0_0000_0000_0000 | (nb & 0x000F_FFFF_FFFF_FFFF)),
+                    ne - 1022,
+                )
+            } else {
+                (
+                    sign * f64::from_bits(0x3FE0_0000_0000_0000 | (bits & 0x000F_FFFF_FFFF_FFFF)),
+                    raw_exp - 1022,
+                )
+            };
+            m_prod *= m_i;
+            exp_sum += e_i as i64;
+            if m_prod.abs() < 0.5 && m_prod != 0.0 {
+                m_prod *= 2.0;
+                exp_sum -= 1;
+            }
+        }
+        if (-1075..=1024).contains(&exp_sum) {
+            let mut scaled = m_prod;
+            let mut rem = exp_sum as i32;
+            while rem != 0 {
+                let step = rem.clamp(-512, 512);
+                scaled *= f64::from_bits(((1023 + step) as u64) << 52);
+                rem -= step;
+            }
+            det = scaled;
+        }
     }
 
     let mut x = vec![0.0; n];
@@ -174,19 +235,21 @@ pub fn cholesky_decompose_f64(n: usize, a: &[f64]) -> AxiomResult<Vec<f64>> {
     }
     ensure_finite(a, "cholesky_decompose_f64")?;
 
-    let diag_max = (0..n).map(|k| a[k * n + k].abs()).fold(0.0_f64, f64::max);
-    if !diag_max.is_finite() || diag_max <= 0.0 {
-        return Err(inv_arg(
-            "cholesky_decompose_f64 matrix is not positive definite",
-        ));
+    for k in 0..n {
+        if !a[k * n + k].is_finite() || a[k * n + k] <= 0.0 {
+            return Err(inv_arg(
+                "cholesky_decompose_f64 matrix is not positive definite",
+            ));
+        }
     }
 
     let mut l = vec![0.0; nn];
     for i in 0..n {
+        let aii = a[i * n + i];
         for j in 0..=i {
             let aij = a[i * n + j];
             let aji = a[j * n + i];
-            if (aij - aji).abs() > 1e-10 * (1.0 + aij.abs().max(aji.abs())) {
+            if (aij - aji).abs() > 1e-10 * aij.abs().max(aji.abs()) {
                 return Err(inv_arg("cholesky_decompose_f64 requires symmetric matrix"));
             }
             let mut sum = aij;
@@ -194,12 +257,18 @@ pub fn cholesky_decompose_f64(n: usize, a: &[f64]) -> AxiomResult<Vec<f64>> {
                 sum -= l[i * n + k] * l[j * n + k];
             }
             if i == j {
-                if !sum.is_finite() || sum <= 0.0 || sum <= 1e-15 * diag_max {
+                if !sum.is_finite() || !aii.is_finite() || aii <= 0.0 || sum <= 1e-15 * aii {
                     return Err(inv_arg(
                         "cholesky_decompose_f64 matrix is not positive definite",
                     ));
                 }
-                l[i * n + i] = sum.sqrt();
+                let lii = sum.sqrt();
+                if !lii.is_finite() || lii <= 0.0 {
+                    return Err(inv_arg(
+                        "cholesky_decompose_f64 matrix is not positive definite",
+                    ));
+                }
+                l[i * n + i] = lii;
             } else {
                 l[i * n + j] = sum / l[j * n + j];
             }
@@ -389,13 +458,18 @@ pub fn jacobi_symmetric_eigen_f64(
     if n == 0 || a.len() != nn {
         return Err(inv_arg("jacobi_symmetric_eigen_f64 dimension mismatch"));
     }
+    if max_sweeps == 0 {
+        return Err(inv_arg(
+            "jacobi_symmetric_eigen_f64 requires max_sweeps >= 1",
+        ));
+    }
     ensure_finite(a, "jacobi_symmetric_eigen_f64")?;
 
     for i in 0..n {
         for j in 0..i {
             let aij = a[i * n + j];
             let aji = a[j * n + i];
-            if (aij - aji).abs() > 1e-10 * (1.0 + aij.abs().max(aji.abs())) {
+            if (aij - aji).abs() > 1e-10 * aij.abs().max(aji.abs()) {
                 return Err(inv_arg(
                     "jacobi_symmetric_eigen_f64 requires symmetric matrix",
                 ));
@@ -416,22 +490,24 @@ pub fn jacobi_symmetric_eigen_f64(
     }
 
     let mut d: Vec<f64> = a.iter().map(|&val| val / scale).collect();
-    let sweeps = max_sweeps.max(15);
-    for _ in 0..sweeps {
+    let off_tol = 1e-13 * (n as f64).sqrt();
+    let mut converged = false;
+    for _ in 0..max_sweeps {
         let mut off_norm = 0.0;
         for p in 0..n {
             for q in (p + 1)..n {
                 off_norm += d[p * n + q] * d[p * n + q];
             }
         }
-        if off_norm.sqrt() < 1e-15 {
+        if off_norm.sqrt() <= off_tol {
+            converged = true;
             break;
         }
 
         for p in 0..n {
             for q in (p + 1)..n {
                 let apq = d[p * n + q];
-                if apq.abs() < 1e-16 {
+                if apq.abs() < 1e-18 {
                     continue;
                 }
                 let app = d[p * n + p];
@@ -467,6 +543,20 @@ pub fn jacobi_symmetric_eigen_f64(
                     v[r * n + q] = s * vrp + c * vrq;
                 }
             }
+        }
+    }
+
+    if !converged {
+        let mut off_norm = 0.0;
+        for p in 0..n {
+            for q in (p + 1)..n {
+                off_norm += d[p * n + q] * d[p * n + q];
+            }
+        }
+        if !off_norm.is_finite() || off_norm.sqrt() > off_tol {
+            return Err(inv_arg(
+                "jacobi_symmetric_eigen_f64 failed to converge within max_sweeps",
+            ));
         }
     }
 
@@ -1954,12 +2044,8 @@ pub fn dlqr_gain_and_riccati(
     // Validate R is symmetric positive-definite and Q is symmetric positive-semidefinite
     cholesky_decompose_f64(n_ctrl, r)?;
     let q_max = q.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-    let q_eig = jacobi_symmetric_eigen_f64(n_state, q, 40)?;
-    if !q_eig
-        .eigenvalues
-        .iter()
-        .all(|&ev| ev >= -1e-10 * (1.0 + q_max))
-    {
+    let q_eig = jacobi_symmetric_eigen_f64(n_state, q, 60)?;
+    if !q_eig.eigenvalues.iter().all(|&ev| ev >= -1e-10 * q_max) {
         return Err(inv_arg("dlqr_gain_and_riccati requires symmetric PSD Q"));
     }
 
@@ -2301,5 +2387,66 @@ mod tests {
                 .unwrap();
         assert!((lp_tiny.x[0] - 1.0).abs() < 1e-9 && (lp_tiny.x[1] - 2.0).abs() < 1e-9);
         assert!((lp_tiny.objective - 3e-12).abs() < 1e-21);
+    }
+
+    #[test]
+    fn adversarial_v09_domain_i_multiscale_pivoting_cholesky_symmetry_and_jacobi() {
+        // [I-H10] Scale-homogeneous symmetry rejection at 1e-12 scale (previously masked by `1.0 +`)
+        let tiny_asym = [1e-12, 5e-12, 0.0, 1e-12];
+        assert!(cholesky_decompose_f64(2, &tiny_asym).is_err());
+        assert!(jacobi_symmetric_eigen_f64(2, &tiny_asym, 30).is_err());
+        assert!(dlqr_gain_and_riccati(1, 1, &[0.5], &[1.0], &[-1e-14], &[1.0], 50).is_err());
+
+        // [I-H10] Multi-scale SPD Cholesky diag(1e20, 1.0, 1e-20) succeeds; rank-deficient fails
+        let ms_spd = [
+            1e20, 0.0, 0.0, //
+            0.0, 1.0, 0.0, //
+            0.0, 0.0, 1e-20,
+        ];
+        let x_ms_chol = cholesky_solve_f64(3, &ms_spd, &[2e20, 3.0, 4e-20]).unwrap();
+        assert!((x_ms_chol[0] - 2.0).abs() < 1e-12);
+        assert!((x_ms_chol[1] - 3.0).abs() < 1e-12);
+        assert!((x_ms_chol[2] - 4.0).abs() < 1e-12);
+        assert!(cholesky_decompose_f64(2, &[1e20, 1e10, 1e10, 1.0]).is_err());
+
+        // [I-H10] Row-equilibrated scaled partial pivoting in lu_solve_f64
+        // Without row equilibration, |a[0,0]| == |a[1,0]| == 1.0 fails to swap rows and loses x[0]!
+        let ill_scaled = [1.0, 1e20, 1.0, 1.0];
+        let (x_eq, det_eq) = lu_solve_f64(2, &ill_scaled, &[1e20, 2.0]).unwrap();
+        assert!((x_eq[0] - 1.0).abs() < 1e-12, "x_eq={x_eq:?}");
+        assert!((x_eq[1] - 1.0).abs() < 1e-12, "x_eq={x_eq:?}");
+        assert!((det_eq + 1e20).abs() / 1e20 < 1e-12, "det_eq={det_eq}");
+
+        let ms_diag = [
+            1e200, 0.0, 0.0, //
+            0.0, -2.0, 0.0, //
+            0.0, 0.0, 1e-200,
+        ];
+        let (x_ms_lu, det_ms) = lu_solve_f64(3, &ms_diag, &[5e200, -6.0, 7e-200]).unwrap();
+        assert!((x_ms_lu[0] - 5.0).abs() < 1e-12);
+        assert!((x_ms_lu[1] - 3.0).abs() < 1e-12);
+        assert!((x_ms_lu[2] - 7.0).abs() < 1e-12);
+        assert!((det_ms + 2.0).abs() < 1e-12, "det_ms={det_ms}");
+
+        assert!(lu_solve_f64(2, &[1e20, 1e20, 1e-20, 1e-20], &[1.0, 1.0]).is_err());
+        assert!(lu_solve_f64(2, &[1.0, 2.0, 0.0, 0.0], &[1.0, 0.0]).is_err());
+
+        // [I-M14] Jacobi symmetric eigensolver enforces max_sweeps >= 1 and post-sweep convergence
+        let sym4 = [
+            4.0, 1.0, 0.5, 0.25, //
+            1.0, 3.0, 0.75, 0.5, //
+            0.5, 0.75, 2.0, 1.0, //
+            0.25, 0.5, 1.0, 1.0,
+        ];
+        assert!(jacobi_symmetric_eigen_f64(4, &sym4, 0).is_err());
+        assert!(jacobi_symmetric_eigen_f64(4, &sym4, 1).is_err());
+        assert!(jacobi_symmetric_eigen_f64(4, &sym4, 30).is_ok());
+
+        // [I-L15] Overflowing coalesced COO duplicates propagate Inf to CSR and trigger NonFiniteDetected
+        let overflow_csr = CooMatrix::new(1, 1, vec![0, 0], vec![0, 0], vec![f32::MAX, f32::MAX])
+            .unwrap()
+            .to_csr_radix();
+        assert!(csr_conjugate_gradient_f64(&overflow_csr, &[1.0], 1e-8, 10).is_err());
+        assert!(csr_gmres_f64(&overflow_csr, &[1.0], 1, 1e-8, 2).is_err());
     }
 }

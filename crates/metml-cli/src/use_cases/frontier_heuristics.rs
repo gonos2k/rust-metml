@@ -441,12 +441,10 @@ fn p200_metml_v05_master_autonomous_weather_system() -> UseCaseResult {
         candidate_aws
             .iter()
             .map(|&(x, y, _)| {
-                sel.iter()
-                    .map(|&s| {
-                        let d2 = (x - candidate_aws[s].0).powi(2) + (y - candidate_aws[s].1).powi(2);
-                        (-0.8 * d2).exp()
-                    })
-                    .fold(0.0f64, f64::max)
+                super::max_nan_f64(sel.iter().map(|&s| {
+                    let d2 = (x - candidate_aws[s].0).powi(2) + (y - candidate_aws[s].1).powi(2);
+                    (-0.8 * d2).exp()
+                }))
             })
             .sum()
     });

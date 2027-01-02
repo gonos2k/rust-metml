@@ -152,13 +152,10 @@ pub fn mamba2_ssd_dual_forward(
         let mut acc = 0.0_f64;
         for s in (0..=t).rev() {
             let b_row = &b_proj[s * d_state..(s + 1) * d_state];
-            let ct_bs: f64 = c_row
-                .iter()
-                .zip(b_row.iter())
-                .map(|(&ck, &bk)| ck * bk)
-                .sum();
-            let m_ts = decay_prod * ct_bs;
-            acc += m_ts * x_seq[s];
+            let dx = decay_prod * x_seq[s];
+            for (&ck, &bk) in c_row.iter().zip(b_row.iter()) {
+                acc += ck * (bk * dx);
+            }
             decay_prod *= a_decay[s];
         }
         y_ssd[t] = acc;
@@ -359,8 +356,13 @@ pub fn conditional_ot_flow_matching_1d(
                 }
             }
         }
+        let mut diag_max = 0.0_f64;
         for j in 0..6 {
-            gram[j * 6 + j] += 1e-8;
+            diag_max = diag_max.max(gram[j * 6 + j]);
+        }
+        let ridge = (1e-8_f64).max(1e-11 * diag_max);
+        for j in 0..6 {
+            gram[j * 6 + j] += ridge;
             for k in (j + 1)..6 {
                 gram[k * 6 + j] = gram[j * 6 + k];
             }
@@ -436,8 +438,13 @@ pub fn consistency_distill_one_step(
         }
         phis.push(p);
     }
+    let mut diag_max = 0.0_f64;
     for j in 0..4 {
-        gram[j * 4 + j] += 1e-10;
+        diag_max = diag_max.max(gram[j * 4 + j]);
+    }
+    let ridge = (1e-10_f64).max(1e-11 * diag_max);
+    for j in 0..4 {
+        gram[j * 4 + j] += ridge;
         for k in (j + 1)..4 {
             gram[k * 4 + j] = gram[j * 4 + k];
         }
@@ -606,7 +613,7 @@ pub fn pinn_1d_helmholtz_collocation(
 
     let theta = qr_least_squares_f64(cfg.n_colloc, cfg.n_basis, &a_mat, &b_vec)?;
 
-    let mut sq_res = 0.0_f64;
+    let mut residuals = Vec::with_capacity(cfg.n_colloc);
     let mut x_all = Vec::with_capacity(cfg.n_colloc + 2);
     let mut u_all = Vec::with_capacity(cfg.n_colloc + 2);
     x_all.push(0.0);
@@ -621,7 +628,10 @@ pub fn pinn_1d_helmholtz_collocation(
             lhs_val += a_mat[i * cfg.n_basis + (k - 1)] * theta[k - 1];
         }
         let r = lhs_val - b_vec[i];
-        sq_res += r * r;
+        if !r.is_finite() {
+            return Err(non_finite(i, "pinn pde residual overflow"));
+        }
+        residuals.push(r);
         x_all.push(xi);
         u_all.push(u_val);
     }
@@ -629,7 +639,7 @@ pub fn pinn_1d_helmholtz_collocation(
     x_all.push(1.0);
     u_all.push(cfg.bc_1);
     ensure_finite(&u_all, "pinn u_pred_with_endpoints")?;
-    let rmse = (sq_res / (cfg.n_colloc as f64)).sqrt();
+    let rmse = norm2_f64(&residuals) / (cfg.n_colloc as f64).sqrt();
     if !rmse.is_finite() {
         return Err(non_finite(0, "pinn residual rmse overflow"));
     }
@@ -857,10 +867,14 @@ pub fn sam_perturbation_and_step(
     if !g_norm.is_finite() {
         return Err(non_finite(0, "sam grad_base norm overflow"));
     }
-    let scale = rho / g_norm.max(1e-15);
     let mut theta_adv = Vec::with_capacity(n);
     for i in 0..n {
-        theta_adv.push(params[i] + scale * grad_base[i]);
+        let p_adv = if g_norm > 0.0 {
+            params[i] + rho * (grad_base[i] / g_norm)
+        } else {
+            params[i]
+        };
+        theta_adv.push(p_adv);
     }
     ensure_finite(&theta_adv, "sam perturbed params")?;
 
@@ -1028,10 +1042,9 @@ fn quant_dequant_int4_rows(
         if max_abs == 0.0 {
             continue;
         }
-        let step = max_abs / 7.0;
         for c in 0..cols {
-            let q = (scaled_row[c] / step).round().clamp(-7.0, 7.0);
-            let deq = (q * step) / col_scales[c];
+            let q = ((scaled_row[c] / max_abs) * 7.0).round().clamp(-7.0, 7.0);
+            let deq = ((q / 7.0) * max_abs) / col_scales[c];
             if !deq.is_finite() {
                 return Err(non_finite(r * cols + c, "awq dequantized weight overflow"));
             }
@@ -1167,11 +1180,25 @@ pub fn bonawitz_secure_aggregation_round(
         ensure_finite(g, "secagg client_grad")?;
     }
 
-    let mut uploads: Vec<Vec<f64>> = client_grads.to_vec();
+    let mut max_abs = 0.0_f64;
+    for g in client_grads {
+        for &v in g {
+            let av = v.abs();
+            if av > max_abs {
+                max_abs = av;
+            }
+        }
+    }
+    // Scale the exact power-of-two dyadic mask quantum to the round's exponent bound so masks
+    // strongly obfuscate uploads across arbitrary scales (1e-16 to 1e20+) with exact cancellation!
+    let mask_scale = if max_abs > 0.0 {
+        let exp = (max_abs.log2().floor() as i32).clamp(-990, 980);
+        ((exp - 25) as f64).exp2()
+    } else {
+        (-25.0_f64).exp2()
+    };
 
-    // Exact dyadic mask values in [-64.0, 64.0) (multiples of 2^-25) so masks strongly obfuscate
-    // individual gradients while preserving < 1e-13 floating-point cancellation across clients!
-    const MASK_SCALE: f64 = 1.0 / 33_554_432.0; // 2^-25
+    let mut uploads: Vec<Vec<f64>> = client_grads.to_vec();
     for i in 0..k_clients {
         for j in (i + 1)..k_clients {
             let pair_stream = ((i as u64) << 32) | (j as u64);
@@ -1183,7 +1210,7 @@ pub fn bonawitz_secure_aggregation_round(
                     if c >= d {
                         break;
                     }
-                    let mask_val = ((w as i32) as f64) * MASK_SCALE;
+                    let mask_val = ((w as i32) as f64) * mask_scale;
                     uploads[i][c] += mask_val;
                     uploads[j][c] -= mask_val;
                     c += 1;
@@ -1549,5 +1576,92 @@ mod tests {
         assert!(
             awq_salient_channel_quantize_int4(1, 2, &[1.0, 2.0], &[1.0, 0.0], 0.5).is_err()
         );
+    }
+
+    #[test]
+    fn adversarial_v9_secagg_dyadic_scale_awq_subnormal_sam_cfm_mamba2_and_pinn() {
+        // [II-C03a] Macro-scale [1e20, -1e20, 0.0]: masks every client by ~1e21 and cancels within < 1e-12 * 1e20
+        let macro_grads = vec![vec![1e20], vec![-1e20], vec![0.0]];
+        let (up_hi, sum_hi) = bonawitz_secure_aggregation_round(&macro_grads, 9001).unwrap();
+        for (u, g) in up_hi.iter().zip(macro_grads.iter()) {
+            assert!(
+                (u[0] - g[0]).abs() > 1e20,
+                "macro upload {} was not masked relative to {}",
+                u[0],
+                g[0]
+            );
+        }
+        assert!(
+            sum_hi[0].abs() < 1e-12 * 1e20,
+            "macro secagg sum residual too large: {}",
+            sum_hi[0]
+        );
+
+        // [II-C03b] Micro-scale [1e-16, 1e-16]: masks every client and recovers exact 2e-16
+        let micro_grads = vec![vec![1e-16], vec![1e-16]];
+        let (up_lo, sum_lo) = bonawitz_secure_aggregation_round(&micro_grads, 9002).unwrap();
+        for u in &up_lo {
+            assert!((u[0] - 1e-16).abs() > 5e-16, "micro upload not masked: {}", u[0]);
+        }
+        assert!(
+            (sum_lo[0] - 2e-16).abs() < 1e-28,
+            "micro secagg sum lost signal: got {}",
+            sum_lo[0]
+        );
+
+        // [II-H06] Large-scale 1e8 CFM and Consistency Distillation where tanh(x) == 1.0 == const
+        let x0_big = [1.0e8, 2.0e8, 3.0e8, 4.0e8];
+        let x1_big = [1.5e8, 3.0e8, 4.5e8, 6.0e8];
+        let (l0, lf, x_hat) =
+            conditional_ot_flow_matching_1d(&x0_big, &x1_big, 80, 0.3, 16, 7).unwrap();
+        assert!(lf < l0 && x_hat.iter().all(|v| v.is_finite()));
+
+        let pairs_big: Vec<(f64, f64)> = x0_big.iter().copied().zip(x1_big).collect();
+        let (mse_big, preds_big) = consistency_distill_one_step(&pairs_big, 80, 0.5).unwrap();
+        assert!(mse_big.is_finite() && preds_big.iter().all(|v| v.is_finite()));
+
+        // [II-H08] Subnormal 5e-324 AWQ INT4 quantization must never underflow step = max_abs / 7 to 0/0 = NaN
+        let sub = f64::from_bits(1); // ~5e-324
+        let (awq_sub, rtn_sub) =
+            awq_salient_channel_quantize_int4(1, 3, &[sub, 0.0, -sub], &[1.0, 2.0, 1.0], 0.5)
+                .unwrap();
+        assert_eq!(awq_sub[0], sub);
+        assert_eq!(awq_sub[1], 0.0);
+        assert_eq!(awq_sub[2], -sub);
+        assert_eq!(rtn_sub, vec![sub, 0.0, -sub]);
+
+        // [II-M15] SAM with sub-1e-15 gradient norm steps along exact unit direction of radius rho
+        let mut p_tiny = [1.0, 2.0];
+        let seen_adv = sam_perturbation_and_step(&mut p_tiny, &[3e-300, 4e-300], 0.05, 0.1, |adv| {
+            adv.to_vec()
+        })
+        .unwrap();
+        assert!((seen_adv[0] - 1.03).abs() < 1e-12 && (seen_adv[1] - 2.04).abs() < 1e-12);
+
+        let mut p_zero = [1.0, 2.0];
+        let _ = sam_perturbation_and_step(&mut p_zero, &[0.0, 0.0], 0.05, 0.1, |adv| {
+            assert_eq!(adv, &[1.0, 2.0]);
+            vec![0.0, 0.0]
+        })
+        .unwrap();
+
+        // [II-L17a] Mamba-2 SSD avoids premature ck * bk overflow when x_seq compensates scale
+        let (y_rec, y_ssd) =
+            mamba2_ssd_dual_forward(&[0.9, 0.8], &[1e200, 1e200], &[1e200, 1e200], &[1e-200, 0.0], 1)
+                .unwrap();
+        assert!((y_rec[0] - 1e200).abs() < 1e186 && (y_rec[0] - y_ssd[0]).abs() < 1e186);
+        assert!((y_rec[1] - y_ssd[1]).abs() < 1e186);
+
+        // [II-L17b] PINN Helmholtz with 1e180 scale avoids sq_res = r * r overflow via norm2_f64
+        let pcfg_hi = PinnHelmholtzConfig {
+            n_colloc: 8,
+            n_basis: 3,
+            lambda: 1.0,
+            bc_0: 1e180,
+            bc_1: 2e180,
+        };
+        let (_, u_hi, rmse_hi) =
+            pinn_1d_helmholtz_collocation(pcfg_hi, |x| (1.0 - x) * 1e180 + x * 2e180).unwrap();
+        assert!(rmse_hi.is_finite() && u_hi.iter().all(|v| v.is_finite()));
     }
 }

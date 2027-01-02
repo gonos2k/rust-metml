@@ -315,8 +315,8 @@ fn p016_kinematic_omega_vertical_motion() -> UseCaseResult {
     }
     let v = vec![0.0; grid.num_cells()];
     let omega = kinematic_omega_from_divergence(&grid, &u, &v, 30_000.0).unwrap();
-    let min_om = omega.iter().copied().fold(f64::INFINITY, f64::min);
-    let max_om = omega.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let min_om = super::min_nan_f64(omega.iter().copied());
+    let max_om = super::max_nan_f64(omega.iter().copied());
     let mean_om = repro_sum_f64(&omega) / (omega.len() as f64);
     UseCaseResult::new(
         "P016",

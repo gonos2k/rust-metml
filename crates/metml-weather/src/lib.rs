@@ -22,9 +22,11 @@ pub mod io;
 pub mod physics;
 pub mod sfno;
 pub mod sht;
+pub mod space_climate_energy;
 pub mod thermo;
 
 pub use earth_system::*;
+pub use space_climate_energy::*;
 
 pub use advanced_atmos::{
     arakawa_jacobian_2d_periodic, crank_nicolson_diffusion_1d, eliassen_palm_flux,

@@ -247,13 +247,28 @@ pub fn priestley_taylor_et0_mm_day(
     temp_c: f64,
     pressure_kpa: f64,
 ) -> f64 {
+    if !net_rad_mj_m2_day.is_finite() || !temp_c.is_finite() || !pressure_kpa.is_finite() {
+        return f64::NAN;
+    }
+    if temp_c <= -237.0 || pressure_kpa <= 0.0 || net_rad_mj_m2_day <= 0.0 {
+        return 0.0;
+    }
     // Slope of saturation vapor pressure curve Delta (kPa / C) & psychrometric constant gamma (kPa / C)
-    let es_kpa = 0.6108 * ((17.27 * temp_c) / (temp_c + 237.3)).exp();
-    let delta = 4098.0 * es_kpa / (temp_c + 237.3).powi(2);
+    let denom_t = temp_c + 237.3;
+    let es_kpa = 0.6108 * (17.27 * (temp_c / denom_t)).exp();
+    let delta = 4098.0 * es_kpa / (denom_t * denom_t);
     let gamma = 0.000665 * pressure_kpa;
+    if !delta.is_finite() || !gamma.is_finite() || (delta + gamma) <= 0.0 {
+        return 0.0;
+    }
     let lambda_mj_kg = 2.45;
     let alpha_pt = 1.26;
-    (alpha_pt * (delta / (delta + gamma)) * (net_rad_mj_m2_day / lambda_mj_kg)).max(0.0)
+    let et0 = alpha_pt * (delta / (delta + gamma)) * (net_rad_mj_m2_day / lambda_mj_kg);
+    if et0.is_finite() && et0 > 0.0 {
+        et0
+    } else {
+        0.0
+    }
 }
 
 /// USDA SCS Curve Number (CN) direct storm runoff (mm) + hydrological skill metrics `(Runoff_mm, NSE, KGE)`.

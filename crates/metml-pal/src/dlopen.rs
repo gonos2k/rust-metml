@@ -282,11 +282,15 @@ impl Drop for DynamicLibrary {
 }
 
 #[cfg(test)]
+static DLOPEN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn dlopen_can_load_standard_libm_and_resolve_sqrt() {
+        let _lock = DLOPEN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(target_os = "linux")]
         {
             let policy = LibrarySearchPolicy::from_names(&["libm.so.6", "libm.so"]);
@@ -301,6 +305,7 @@ mod tests {
 
     #[test]
     fn dlopen_missing_or_invalid_library_returns_clean_pal_error() {
+        let _lock = DLOPEN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert!(matches!(
             DynamicLibrary::open("libnonexistent_axiom_accel_999.so"),
             Err(AxiomError::PalError(_))
@@ -317,6 +322,7 @@ mod tests {
 
     #[test]
     fn fork_epoch_advance_invalidates_older_stamp() {
+        let _lock = DLOPEN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let old = ForkEpochStamp::current();
         assert!(old.verify_current().is_ok());
         let _ = ForkEpochStamp::advance_generation();

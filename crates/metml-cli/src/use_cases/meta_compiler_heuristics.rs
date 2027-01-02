@@ -204,9 +204,11 @@ fn p167_tabu_search_facility_subset_selection() -> UseCaseResult {
             .collect();
         let d_sum: f64 = (0..14usize)
             .map(|x| {
-                hubs.iter()
-                    .map(|&h| (x.abs_diff(h)) as f64)
-                    .fold(f64::INFINITY, f64::min)
+                if hubs.is_empty() {
+                    f64::INFINITY
+                } else {
+                    super::min_nan_f64(hubs.iter().map(|&h| (x.abs_diff(h)) as f64))
+                }
             })
             .sum();
         let trap = if m[0] && m[1] { 6.0 } else { 0.0 };

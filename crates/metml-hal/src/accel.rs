@@ -268,8 +268,8 @@ fn enumerate_vulkan_physical_devices(lib: &DynamicLibrary) -> Vec<VulkanPhysical
                         let valid_q = (q_actual as usize).min(qfs.len());
                         for qf in &qfs[..valid_q] {
                             if (qf.queue_flags & VK_QUEUE_COMPUTE_BIT) != 0 {
-                                compute_families += 1;
-                                compute_queues += qf.queue_count;
+                                compute_families = compute_families.saturating_add(1);
+                                compute_queues = compute_queues.saturating_add(qf.queue_count);
                             }
                         }
                     }
@@ -365,7 +365,7 @@ pub fn probe_cuda_live() -> Option<CudaRuntimeInfo> {
     let nvrtc_policy =
         LibrarySearchPolicy::from_names(&["libnvrtc.so.12", "libnvrtc.so.11.2", "libnvrtc.so"]);
     let nvrtc_version = DynamicLibrary::open_policy(&nvrtc_policy).ok().and_then(|nlib| {
-        type FnNvrtcVer = unsafe extern "system" fn(*mut c_int, *mut c_int) -> c_int;
+        type FnNvrtcVer = unsafe extern "C" fn(*mut c_int, *mut c_int) -> c_int;
         let sym = nlib.raw_symbol("nvrtcVersion").ok()?;
         let f: FnNvrtcVer = unsafe { core::mem::transmute(sym.as_raw_ptr()) };
         let (mut maj, mut min) = (0, 0);
@@ -390,8 +390,8 @@ pub fn probe_rocm_live() -> Option<RocmRuntimeInfo> {
     let lib = DynamicLibrary::open_policy(&policy).ok()?;
     let driver_library = lib.name().to_string();
 
-    type FnHipInit = unsafe extern "system" fn(u32) -> c_int;
-    type FnHipCount = unsafe extern "system" fn(*mut c_int) -> c_int;
+    type FnHipInit = unsafe extern "C" fn(u32) -> c_int;
+    type FnHipCount = unsafe extern "C" fn(*mut c_int) -> c_int;
 
     let sym_init = lib.raw_symbol("hipInit").ok()?;
     let hip_init: FnHipInit = unsafe { core::mem::transmute(sym_init.as_raw_ptr()) };

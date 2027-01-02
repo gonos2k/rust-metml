@@ -38,6 +38,8 @@ impl Dual {
             val: self.val.ln(),
             dot: if self.dot == 0.0 {
                 0.0
+            } else if self.val < 0.0 || self.val.is_nan() {
+                f64::NAN
             } else {
                 self.dot / self.val
             },
@@ -72,7 +74,9 @@ impl Dual {
         };
         let dot = if self.dot == 0.0 {
             0.0
-        } else if !self.val.is_finite() {
+        } else if self.val.is_nan() {
+            f64::NAN
+        } else if self.val.is_infinite() {
             if self.val.is_sign_negative() {
                 0.0
             } else {
@@ -133,25 +137,17 @@ impl Div for Dual {
     type Output = Self;
     #[inline]
     fn div(self, rhs: Self) -> Self {
-        let num_a = if self.dot == 0.0 {
-            0.0
-        } else {
-            self.dot * rhs.val
-        };
-        let num_b = if rhs.dot == 0.0 {
-            0.0
-        } else {
-            self.val * rhs.dot
-        };
+        let q = self.val / rhs.val;
         let dot = if self.dot == 0.0 && rhs.dot == 0.0 {
             0.0
+        } else if rhs.dot == 0.0 {
+            self.dot / rhs.val
+        } else if self.dot == 0.0 {
+            -(q * rhs.dot) / rhs.val
         } else {
-            (num_a - num_b) / (rhs.val * rhs.val)
+            (self.dot - q * rhs.dot) / rhs.val
         };
-        Self {
-            val: self.val / rhs.val,
-            dot,
-        }
+        Self { val: q, dot }
     }
 }
 
@@ -182,5 +178,35 @@ mod tests {
         assert_eq!(Dual::constant(0.0).sqrt().dot, 0.0);
         assert_eq!((Dual::constant(0.0) * Dual::constant(f64::INFINITY)).dot, 0.0);
         assert_eq!(Dual::variable(f64::NEG_INFINITY, 1.0).silu().val, 0.0);
+    }
+
+    #[test]
+    fn adversarial_dual_silu_nan_ln_negative_and_div_extreme_scale() {
+        // [II-H04a] Dual::silu on NaN with non-zero tangent must propagate NaN in both val and dot
+        let nan_silu = Dual::variable(f64::NAN, 1.0).silu();
+        assert!(nan_silu.val.is_nan());
+        assert!(nan_silu.dot.is_nan());
+        let neg_nan_silu = Dual::variable(-f64::NAN, 1.0).silu();
+        assert!(neg_nan_silu.dot.is_nan());
+        assert_eq!(Dual::variable(f64::INFINITY, 2.5).silu().dot, 2.5);
+        assert_eq!(Dual::variable(f64::NEG_INFINITY, 2.5).silu().dot, 0.0);
+
+        // [II-H04b] Dual::ln on negative or NaN values with non-zero tangent must return NaN dot
+        let neg_ln = Dual::variable(-2.0, 1.0).ln();
+        assert!(neg_ln.val.is_nan());
+        assert!(neg_ln.dot.is_nan());
+        assert!(Dual::variable(f64::NAN, 1.0).ln().dot.is_nan());
+        assert_eq!(Dual::constant(-2.0).ln().dot, 0.0);
+
+        // [II-H04c] Dual::div at 1e200 / 1e200 and 1e-200 / 1e-200 must never overflow/underflow rhs.val^2
+        let q_hi = Dual::variable(1e200, 3.0) / Dual::variable(1e200, 1.0);
+        assert!((q_hi.val - 1.0).abs() < 1e-15);
+        assert!((q_hi.dot - 2e-200).abs() < 1e-214, "q_hi.dot={}", q_hi.dot);
+
+        let q_lo = Dual::variable(1e-200, 0.0) / Dual::variable(1e-200, 1.0);
+        assert!((q_lo.val - 1.0).abs() < 1e-15);
+        assert!((q_lo.dot + 1e200).abs() < 1e186, "q_lo.dot={}", q_lo.dot);
+
+        assert_eq!((Dual::constant(0.0) / Dual::constant(0.0)).dot, 0.0);
     }
 }

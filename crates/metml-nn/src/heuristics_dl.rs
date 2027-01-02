@@ -691,18 +691,29 @@ pub fn moe_capacity_factor_route(
 pub fn lr_range_finder_steepest_heuristic(lrs: &[f64], losses: &[f64]) -> (f64, usize) {
     let n = lrs.len().min(losses.len());
     assert!(n >= 3);
-    let mut running_min = losses[0];
+    let mut running_min = if losses[0].is_finite() {
+        losses[0]
+    } else {
+        f64::INFINITY
+    };
     let mut best_idx = 1usize;
     let mut steepest_slope = f64::INFINITY;
 
     for i in 1..(n - 1) {
+        if !losses[i].is_finite() || !losses[i + 1].is_finite() {
+            break;
+        }
+        if !losses[i - 1].is_finite() {
+            running_min = running_min.min(losses[i]);
+            continue;
+        }
         running_min = running_min.min(losses[i]);
         if losses[i] > 1.35 * running_min && i > 2 {
             break;
         }
         let d_log_lr = (lrs[i + 1].max(1e-15).log10() - lrs[i - 1].max(1e-15).log10()).max(1e-9);
         let slope = (losses[i + 1] - losses[i - 1]) / d_log_lr;
-        if slope < steepest_slope {
+        if slope.is_finite() && slope < steepest_slope {
             steepest_slope = slope;
             best_idx = i;
         }
@@ -892,5 +903,15 @@ mod tests {
         let (routed, dropped) = moe_capacity_factor_route(&[0, 1, 2], &[0.8, 0.7, 0.6], 0, 1.25);
         assert_eq!(routed, vec![None, None, None]);
         assert_eq!(dropped, 3);
+
+        let lrs = [1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1.0];
+        let losses_nan = [3.0, 2.8, 1.6, 1.3, f64::NAN, f64::INFINITY];
+        let (best_lr, best_i) = lr_range_finder_steepest_heuristic(&lrs, &losses_nan);
+        assert_eq!(best_i, 2);
+        assert!((best_lr - 1e-3).abs() < 1e-12);
+
+        let losses_neg_inf = [3.0, 2.8, 1.6, 1.3, f64::NEG_INFINITY, 0.0];
+        let (_, best_i2) = lr_range_finder_steepest_heuristic(&lrs, &losses_neg_inf);
+        assert_eq!(best_i2, 2);
     }
 }

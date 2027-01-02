@@ -333,7 +333,22 @@ where
     let initial_cost = curr_cost;
     let mut best_x = curr_x.clone();
     let mut best_cost = curr_cost;
-    let mut temp = cfg.t_init.max(1e-9);
+    let t_init_safe = if cfg.t_init.is_finite() {
+        cfg.t_init.max(1e-9)
+    } else {
+        5.0
+    };
+    let cooling_safe = if cfg.cooling_alpha.is_finite() {
+        cfg.cooling_alpha.clamp(0.0, 1.0)
+    } else {
+        0.996
+    };
+    let step_scale_safe = if cfg.step_scale.is_finite() && cfg.step_scale >= 0.0 {
+        cfg.step_scale
+    } else {
+        0.12
+    };
+    let mut temp = t_init_safe;
     let mut accepted_uphill = 0usize;
     let mut cand = vec![0.0; d];
 
@@ -341,9 +356,16 @@ where
         for j in 0..d {
             let z = rng.next_normal_f32x4()[0];
             let (lo, hi) = clean_bounds[j];
-            let sigma =
-                (hi - lo) * cfg.step_scale * (temp / cfg.t_init.max(1e-9)).sqrt().max(0.08);
-            cand[j] = (curr_x[j] + (z as f64) * sigma).clamp(lo, hi);
+            let half_span = 0.5 * hi - 0.5 * lo;
+            let half_sigma =
+                half_span * step_scale_safe * (temp / t_init_safe).sqrt().max(0.08);
+            let step_half = (z as f64) * half_sigma;
+            let raw = curr_x[j] + step_half + step_half;
+            cand[j] = if raw.is_nan() {
+                curr_x[j]
+            } else {
+                raw.clamp(lo, hi)
+            };
         }
         let c_cost = sanitize_cost(cost_fn(&cand));
         let delta = c_cost - curr_cost;
@@ -367,7 +389,7 @@ where
                 best_x.copy_from_slice(&curr_x);
             }
         }
-        temp = (temp * cfg.cooling_alpha).max(1e-9);
+        temp = (temp * cooling_safe).max(1e-9);
     }
 
     MetaOptOutcome {
@@ -435,8 +457,10 @@ where
         for j in 0..d {
             let u = rng.next_uniform_f32x4();
             let (lo, hi) = clean_bounds[j];
-            pos[i][j] = lo + (u[0] as f64) * (hi - lo);
-            vel[i][j] = ((u[1] as f64) - 0.5) * 0.2 * (hi - lo);
+            let t = u[0] as f64;
+            pos[i][j] = ((1.0 - t) * lo + t * hi).clamp(lo, hi);
+            let half_span = 0.5 * hi - 0.5 * lo;
+            vel[i][j] = ((u[1] as f64) - 0.5) * 0.4 * half_span;
         }
         let c = sanitize_cost(cost_fn(&pos[i]));
         pbest_x[i].copy_from_slice(&pos[i]);
@@ -455,12 +479,23 @@ where
             for j in 0..d {
                 let r = rng.next_uniform_f32x4();
                 let (lo, hi) = clean_bounds[j];
-                let vmax = 0.35 * (hi - lo);
-                vel[i][j] = (cfg.inertia_w * vel[i][j]
-                    + cfg.c1_cognitive * (r[0] as f64) * (pbest_x[i][j] - pos[i][j])
-                    + cfg.c2_social * (r[1] as f64) * (gbest_x[j] - pos[i][j]))
-                    .clamp(-vmax, vmax);
-                pos[i][j] = (pos[i][j] + vel[i][j]).clamp(lo, hi);
+                let vmax = 0.70 * (0.5 * hi - 0.5 * lo);
+                let dp = 0.5 * pbest_x[i][j] - 0.5 * pos[i][j];
+                let dg = 0.5 * gbest_x[j] - 0.5 * pos[i][j];
+                let raw_v = cfg.inertia_w * vel[i][j]
+                    + 2.0 * cfg.c1_cognitive * (r[0] as f64) * dp
+                    + 2.0 * cfg.c2_social * (r[1] as f64) * dg;
+                vel[i][j] = if raw_v.is_nan() {
+                    0.0
+                } else {
+                    raw_v.clamp(-vmax, vmax)
+                };
+                let raw_p = pos[i][j] + vel[i][j];
+                pos[i][j] = if raw_p.is_nan() {
+                    pos[i][j]
+                } else {
+                    raw_p.clamp(lo, hi)
+                };
             }
             let c = sanitize_cost(cost_fn(&pos[i]));
             if c < pbest_c[i] {
@@ -535,9 +570,9 @@ where
 
     for i in 0..np {
         for j in 0..d {
-            let u = rng.next_uniform_f32x4()[0] as f64;
+            let t = rng.next_uniform_f32x4()[0] as f64;
             let (lo, hi) = clean_bounds[j];
-            pop[i][j] = lo + u * (hi - lo);
+            pop[i][j] = ((1.0 - t) * lo + t * hi).clamp(lo, hi);
         }
         scores[i] = sanitize_cost(cost_fn(&pop[i]));
         if scores[i] < scores[best_idx] {
@@ -571,7 +606,13 @@ where
                 let u = rng.next_uniform_f32x4()[0] as f64;
                 if j == j_rand || u < cfg.cr_prob {
                     let (lo, hi) = clean_bounds[j];
-                    trial[j] = (pop[a][j] + cfg.f_weight * (pop[b][j] - pop[c][j])).clamp(lo, hi);
+                    let step_half = cfg.f_weight * (0.5 * pop[b][j] - 0.5 * pop[c][j]);
+                    let raw = pop[a][j] + step_half + step_half;
+                    trial[j] = if raw.is_nan() {
+                        pop[i][j]
+                    } else {
+                        raw.clamp(lo, hi)
+                    };
                 } else {
                     trial[j] = pop[i][j];
                 }
@@ -867,7 +908,10 @@ where
         .map(|_| {
             let x: Vec<f64> = clean_bounds
                 .iter()
-                .map(|&(lo, hi)| lo + (rng.next_uniform_f32x4()[0] as f64) * (hi - lo))
+                .map(|&(lo, hi)| {
+                    let t = rng.next_uniform_f32x4()[0] as f64;
+                    ((1.0 - t) * lo + t * hi).clamp(lo, hi)
+                })
                 .collect();
             let c = sanitize_cost(cost_fn(&x));
             (x, c)
@@ -908,14 +952,19 @@ where
                 let (lo, hi) = clean_bounds[j];
                 let cmin = pop[p1].0[j].min(pop[p2].0[j]);
                 let cmax = pop[p1].0[j].max(pop[p2].0[j]);
-                let span = cmax - cmin;
                 let u = rng.next_uniform_f32x4();
-                let mut val = (cmin - 0.3 * span) + (u[0] as f64) * (1.6 * span);
+                let t_blx = -0.3 + 1.6 * (u[0] as f64);
+                let mut val = (1.0 - t_blx) * cmin + t_blx * cmax;
                 if u[1] < 0.2 {
-                    let z = rng.next_normal_f32x4()[0];
-                    val += (z as f64) * 0.05 * (hi - lo);
+                    let z = rng.next_normal_f32x4()[0] as f64;
+                    let half_span = 0.5 * hi - 0.5 * lo;
+                    val += z * 0.10 * half_span;
                 }
-                child[j] = val.clamp(lo, hi);
+                child[j] = if val.is_nan() {
+                    cmin
+                } else {
+                    val.clamp(lo, hi)
+                };
             }
             let cc = sanitize_cost(cost_fn(&child));
             next_pop.push((child, cc));
@@ -1373,20 +1422,42 @@ pub struct GaussianProcess1D {
 
 impl GaussianProcess1D {
     pub fn fit(xs: &[f64], ys: &[f64], length_scale: f64, signal_var: f64, noise_var: f64) -> Self {
-        let n = xs.len();
-        assert_eq!(n, ys.len());
+        assert_eq!(xs.len(), ys.len());
+        let ls = if length_scale.is_finite() {
+            length_scale.abs().max(1e-6)
+        } else {
+            1.0
+        };
+        let sv = if signal_var.is_finite() && signal_var > 0.0 {
+            signal_var.clamp(1e-12, 1e150)
+        } else {
+            1.0
+        };
+        let nv = if noise_var.is_finite() && noise_var >= 0.0 {
+            noise_var.clamp(1e-9, 1e150)
+        } else {
+            1e-6
+        };
+
+        let mut clean_xs = Vec::with_capacity(xs.len());
+        let mut clean_ys = Vec::with_capacity(ys.len());
+        for (&x, &y) in xs.iter().zip(ys.iter()) {
+            if x.is_finite() && y.is_finite() {
+                clean_xs.push(x);
+                clean_ys.push(y);
+            }
+        }
+        let n = clean_xs.len();
         let mut l = vec![0.0f64; n * n];
-        let ls = length_scale.abs().max(1e-6);
-        let sv = signal_var.max(1e-12);
-        let nv = noise_var.max(1e-9);
+        let half_ls = 0.5 * ls;
         let k_fn = |a: f64, b: f64| -> f64 {
-            let d = (a - b) / ls;
+            let d = (0.5 * a - 0.5 * b) / half_ls;
             sv * (-0.5 * d * d).exp()
         };
 
         for i in 0..n {
             for j in 0..=i {
-                let mut sum = k_fn(xs[i], xs[j]);
+                let mut sum = k_fn(clean_xs[i], clean_xs[j]);
                 if i == j {
                     sum += nv;
                 }
@@ -1394,21 +1465,29 @@ impl GaussianProcess1D {
                     sum -= l[i * n + p] * l[j * n + p];
                 }
                 if i == j {
-                    l[i * n + j] = sum.max(1e-12).sqrt();
+                    let diag = if sum.is_finite() { sum.max(1e-12) } else { 1.0 };
+                    l[i * n + j] = diag.sqrt();
                 } else {
-                    l[i * n + j] = sum / l[j * n + j];
+                    let off = sum / l[j * n + j];
+                    l[i * n + j] = if off.is_finite() { off } else { 0.0 };
                 }
             }
         }
 
-        // Solve L * u = y, then L^T * alpha = u
+        // Solve L * u = y, then L^T * alpha = u (scaled by y_scale for overflow resistance)
+        let y_scale = clean_ys
+            .iter()
+            .map(|v| v.abs())
+            .fold(0.0_f64, f64::max)
+            .max(1.0);
         let mut u = vec![0.0f64; n];
         for i in 0..n {
-            let mut s = ys[i];
+            let mut s = clean_ys[i] / y_scale;
             for p in 0..i {
                 s -= l[i * n + p] * u[p];
             }
-            u[i] = s / l[i * n + i];
+            let ui = s / l[i * n + i];
+            u[i] = if ui.is_finite() { ui } else { 0.0 };
         }
         let mut alpha = vec![0.0f64; n];
         for i in (0..n).rev() {
@@ -1416,14 +1495,19 @@ impl GaussianProcess1D {
             for p in (i + 1)..n {
                 s -= l[p * n + i] * alpha[p];
             }
-            alpha[i] = s / l[i * n + i];
+            let ai = s / l[i * n + i];
+            alpha[i] = if ai.is_finite() { ai } else { 0.0 };
+        }
+        for a in &mut alpha {
+            let scaled = *a * y_scale;
+            *a = if scaled.is_finite() { scaled } else { 0.0 };
         }
 
         Self {
             length_scale: ls,
             signal_var: sv,
             noise_var: nv,
-            xs: xs.to_vec(),
+            xs: clean_xs,
             chol_l: l,
             alpha,
         }
@@ -1431,23 +1515,35 @@ impl GaussianProcess1D {
 
     /// Predict `(posterior_mean, posterior_std)` at query location `x`.
     pub fn predict(&self, x: f64) -> (f64, f64) {
+        let sv = if self.signal_var.is_finite() && self.signal_var > 0.0 {
+            self.signal_var
+        } else {
+            1.0
+        };
         let n = self.xs.len();
-        if n == 0 {
-            return (0.0, self.signal_var.max(0.0).sqrt());
+        if n == 0 || !x.is_finite() {
+            return (0.0, sv.sqrt());
         }
+        let ls = if self.length_scale.is_finite() {
+            self.length_scale.abs().max(1e-6)
+        } else {
+            1.0
+        };
+        let half_ls = 0.5 * ls;
         let k_star: Vec<f64> = self
             .xs
             .iter()
             .map(|&xi| {
-                let d = (x - xi) / self.length_scale.max(1e-6);
-                self.signal_var * (-0.5 * d * d).exp()
+                let d = (0.5 * x - 0.5 * xi) / half_ls;
+                sv * (-0.5 * d * d).exp()
             })
             .collect();
-        let mean: f64 = k_star
+        let raw_mean: f64 = k_star
             .iter()
             .zip(self.alpha.iter())
             .map(|(k, a)| k * a)
             .sum();
+        let mean = if raw_mean.is_finite() { raw_mean } else { 0.0 };
 
         let mut v = vec![0.0f64; n];
         for i in 0..n {
@@ -1455,9 +1551,10 @@ impl GaussianProcess1D {
             for p in 0..i {
                 s -= self.chol_l[i * n + p] * v[p];
             }
-            v[i] = s / self.chol_l[i * n + i];
+            let vi = s / self.chol_l[i * n + i];
+            v[i] = if vi.is_finite() { vi } else { 0.0 };
         }
-        let var = (self.signal_var - v.iter().map(|vi| vi * vi).sum::<f64>()).max(1e-12);
+        let var = (sv - v.iter().map(|vi| vi * vi).sum::<f64>()).max(1e-12);
         (mean, var.sqrt())
     }
 }
@@ -1494,32 +1591,43 @@ where
     let (lo, hi) = norm_bound(bounds);
     let m = init_points.max(3);
     let mut xs: Vec<f64> = (0..m)
-        .map(|i| lo + (i as f64) / ((m - 1) as f64) * (hi - lo))
+        .map(|i| {
+            let t = (i as f64) / ((m - 1) as f64);
+            ((1.0 - t) * lo + t * hi).clamp(lo, hi)
+        })
         .collect();
     let mut ys: Vec<f64> = xs.iter().map(|&x| sanitize_cost(cost_fn(x))).collect();
 
     for _ in 0..bo_iterations {
         let finite_ys: Vec<f64> = ys.iter().copied().filter(|y| y.is_finite()).collect();
-        let y_mean = if finite_ys.is_empty() {
+        let y_scale = finite_ys
+            .iter()
+            .map(|v| v.abs())
+            .fold(0.0_f64, f64::max)
+            .max(1.0);
+        let y_mean_scaled = if finite_ys.is_empty() {
             0.0
         } else {
-            finite_ys.iter().sum::<f64>() / (finite_ys.len() as f64)
+            finite_ys.iter().map(|&y| y / y_scale).sum::<f64>() / (finite_ys.len() as f64)
         };
-        let y_std = if finite_ys.len() >= 2 {
+        let y_std_scaled = if finite_ys.len() >= 2 {
             let var = finite_ys
                 .iter()
-                .map(|&y| (y - y_mean) * (y - y_mean))
+                .map(|&y| {
+                    let ds = (y / y_scale) - y_mean_scaled;
+                    ds * ds
+                })
                 .sum::<f64>()
                 / (finite_ys.len() as f64);
-            var.sqrt().max(1e-6)
+            var.sqrt().max(1e-6 / y_scale)
         } else {
-            1.0
+            1.0 / y_scale
         };
         let y_standardized: Vec<f64> = ys
             .iter()
             .map(|&y| {
                 if y.is_finite() {
-                    (y - y_mean) / y_std
+                    ((y / y_scale) - y_mean_scaled) / y_std_scaled
                 } else {
                     10.0
                 }
@@ -1532,7 +1640,8 @@ where
         let mut best_ei = -1.0;
         let grid_n = 200;
         for g in 0..=grid_n {
-            let cand = lo + (g as f64) / (grid_n as f64) * (hi - lo);
+            let t = (g as f64) / (grid_n as f64);
+            let cand = ((1.0 - t) * lo + t * hi).clamp(lo, hi);
             let (mu, sigma) = gp.predict(cand);
             let ei = if sigma > 1e-9 {
                 let imp = f_best - mu - 0.01;
@@ -1716,5 +1825,64 @@ mod tests {
         assert_eq!(ant_colony_tsp(&[], 0, 4, 5, 0.2, 1), (Vec::new(), 0.0));
         assert_eq!(tabu_search_k_subset(4, 0, 5, 2, |_| 1.0).0, vec![false; 4]);
         assert_eq!(tabu_search_k_subset(4, 4, 5, 2, |_| 1.0).0, vec![true; 4]);
+    }
+
+    #[test]
+    fn adversarial_extreme_box_bounds_and_gp_nonfinite_guards() {
+        let huge_bounds = [(-1e308, 1e308), (-1e308, 1e308)];
+        let sa = simulated_annealing(
+            &[0.0, 0.0],
+            &huge_bounds,
+            SaConfig {
+                steps: 20,
+                ..SaConfig::default()
+            },
+            |x| (x[0] / 1e308).abs() + (x[1] / 1e308).abs(),
+        );
+        assert!(sa.best_x.iter().all(|v| v.is_finite()) && sa.best_cost.is_finite());
+
+        let pso = pso_optimize(
+            &huge_bounds,
+            PsoConfig {
+                n_particles: 8,
+                iterations: 5,
+                ..PsoConfig::default()
+            },
+            |x| (x[0] / 1e308).abs() + (x[1] / 1e308).abs(),
+        );
+        assert!(pso.best_x.iter().all(|v| v.is_finite()) && pso.best_cost.is_finite());
+
+        let de = differential_evolution(
+            &huge_bounds,
+            DeConfig {
+                pop_size: 8,
+                generations: 5,
+                ..DeConfig::default()
+            },
+            |x| (x[0] / 1e308).abs() + (x[1] / 1e308).abs(),
+        );
+        assert!(de.best_x.iter().all(|v| v.is_finite()) && de.best_cost.is_finite());
+
+        let ga = real_coded_ga(&huge_bounds, 8, 5, 123, |x| {
+            (x[0] / 1e308).abs() + (x[1] / 1e308).abs()
+        });
+        assert!(ga.best_x.iter().all(|v| v.is_finite()) && ga.best_cost.is_finite());
+
+        let (bx, by, obs_x, _) =
+            bayesian_optimize_1d_ei((-1e308, 1e308), 5, 4, 1e307, |x| (x / 1e308).powi(2));
+        assert!(bx.is_finite() && by.is_finite() && obs_x.iter().all(|x| x.is_finite()));
+
+        // GaussianProcess1D::fit with NaN / Inf observations and hyperparameters must remain finite
+        let gp = GaussianProcess1D::fit(
+            &[0.0, f64::NAN, 1.0, f64::INFINITY],
+            &[2.0, 5.0, 4.0, -1.0],
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NAN,
+        );
+        let (mu, std) = gp.predict(0.5);
+        assert!(mu.is_finite() && std.is_finite() && std > 0.0);
+        let (mu_nan, std_nan) = gp.predict(f64::NAN);
+        assert!(mu_nan.is_finite() && std_nan.is_finite() && std_nan > 0.0);
     }
 }

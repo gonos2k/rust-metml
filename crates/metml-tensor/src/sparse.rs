@@ -149,13 +149,13 @@ impl CooMatrix {
                 sum += items[i].1 as f64;
                 i += 1;
             }
-            let clamped = sum.clamp(-(f32::MAX as f64), f32::MAX as f64) as f32;
-            if clamped != 0.0 {
+            let val = sum as f32;
+            if val != 0.0 {
                 let r = (key >> 32) as usize;
                 let c = (key & 0xFFFF_FFFF) as u32;
                 row_ptr[r + 1] += 1;
                 col_idx.push(c);
-                values.push(clamped);
+                values.push(val);
             }
         }
         for r in 0..self.nrows {
@@ -323,5 +323,24 @@ mod tests {
             assert_eq!(wide.col_idx(), &[12, 300, 70_000]);
             assert_eq!(wide.values(), &[3.0, 2.0, 1.0]);
         }
+
+        // Adversarial [I-L15]: f64 intermediate coalescing preserves exact cancellation at f32::MAX
+        // while genuine f32 overflow produces IEEE Inf rather than silently distorting to f32::MAX.
+        let cancel = CooMatrix::new(
+            1,
+            1,
+            vec![0, 0, 0],
+            vec![0, 0, 0],
+            vec![f32::MAX, f32::MAX, -f32::MAX],
+        )
+        .unwrap()
+        .to_csr_radix();
+        assert_eq!(cancel.values(), &[f32::MAX]);
+
+        let genuine_overflow =
+            CooMatrix::new(1, 1, vec![0, 0], vec![0, 0], vec![f32::MAX, f32::MAX])
+                .unwrap()
+                .to_csr_radix();
+        assert_eq!(genuine_overflow.values(), &[f32::INFINITY]);
     }
 }
