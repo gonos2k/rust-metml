@@ -99,7 +99,9 @@ def strip_rust_comments_and_strings(src: str) -> str:
             continue
 
         # Raw string r#"..."#, br#"..."#, cr#"..."#
-        if ch in ("r", "b", "c"):
+        if ch in ("r", "b", "c") and (
+            i == 0 or not (src[i - 1].isalnum() or src[i - 1] in ("_", "'"))
+        ):
             start = i
             if ch in ("b", "c") and i + 1 < n and src[i + 1] == "r":
                 j = i + 2
@@ -131,7 +133,7 @@ def strip_rust_comments_and_strings(src: str) -> str:
             ch == "b"
             and i + 3 < n
             and src[i + 1] == "'"
-            and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_"))
+            and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] in ("_", "'")))
         ):
             if (
                 src[i + 2] != "\\"
@@ -152,7 +154,12 @@ def strip_rust_comments_and_strings(src: str) -> str:
                     continue
 
         # Byte / C string literal b"..." or c"..."
-        if ch in ("b", "c") and i + 1 < n and src[i + 1] == '"':
+        if (
+            ch in ("b", "c")
+            and i + 1 < n
+            and src[i + 1] == '"'
+            and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] in ("_", "'")))
+        ):
             i += 2
             newlines = 0
             while i < n:
@@ -271,6 +278,13 @@ def check_cargo_deps(errors: list[str]) -> None:
     if "dependencies" in ws and ws["dependencies"]:
         errors.append("Root [workspace.dependencies] must remain empty (zero external deps)")
 
+    ws_pkg = ws.get("package", {})
+    ws_edition = ws_pkg.get("edition") if isinstance(ws_pkg, dict) else None
+    if ws_edition is not None and ws_edition != "2021":
+        errors.append(
+            f"Root [workspace.package].edition must be '2021', got {ws_edition!r}"
+        )
+
     expected_members = {f"crates/{c}" for c in LAYER_RANK}
     actual_members = set(ws.get("members", []))
     if actual_members != expected_members:
@@ -287,14 +301,45 @@ def check_cargo_deps(errors: list[str]) -> None:
             )
 
     for crate, rank in LAYER_RANK.items():
-        cargo_toml = ROOT / "crates" / crate / "Cargo.toml"
+        crate_dir = ROOT / "crates" / crate
+        cargo_toml = crate_dir / "Cargo.toml"
         if not cargo_toml.exists():
             errors.append(f"Missing Cargo.toml for {crate}")
             continue
         data = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
-        pkg_name = data.get("package", {}).get("name")
+        pkg = data.get("package", {})
+        if not isinstance(pkg, dict):
+            errors.append(f"{crate}: missing [package] table in Cargo.toml")
+            continue
+        pkg_name = pkg.get("name")
         if pkg_name != crate:
             errors.append(f"{crate}: Cargo.toml package.name='{pkg_name}' must match '{crate}'")
+
+        ed = pkg.get("edition")
+        ed_ok = ed == "2021" or (
+            isinstance(ed, dict) and ed.get("workspace") is True and ws_edition == "2021"
+        )
+        if not ed_ok:
+            errors.append(
+                f"{crate}: Cargo.toml must specify edition = '2021' or edition.workspace = true (got {ed!r})"
+            )
+
+        if "build" in pkg:
+            errors.append(f"{crate}: forbidden package.build override in Cargo.toml")
+        if (crate_dir / "build.rs").exists():
+            errors.append(f"{crate}: forbidden build.rs script")
+
+        lib_tbl = data.get("lib")
+        if isinstance(lib_tbl, dict) and "path" in lib_tbl:
+            errors.append(f"{crate}: forbidden custom [lib].path override '{lib_tbl['path']}'")
+        for target_sec in ("bin", "test", "example", "bench"):
+            entries = data.get(target_sec)
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict) and "path" in entry:
+                        errors.append(
+                            f"{crate}: forbidden custom [[{target_sec}]].path override '{entry['path']}'"
+                        )
 
         for sec in ("dependencies", "dev-dependencies", "build-dependencies"):
             if sec in data and isinstance(data[sec], dict):
@@ -335,12 +380,48 @@ def _crate_target_roots(crate_dir: pathlib.Path) -> list[pathlib.Path]:
 
 FORBID_ATTR_RE = re.compile(r"#\s*!\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")
 WEAKEN_UNSAFE_ATTR_RE = re.compile(
-    r"#\s*!?\s*\[\s*(?:allow|warn|deny)\s*\([^]]*\bunsafe_code\b[^]]*\)\s*\]"
+    r"#\s*!?\s*\[\s*(?:allow|warn|deny|cfg_attr)\b[^]]*\bunsafe_code\b"
+)
+INNER_ATTR_RE = re.compile(r"#\s*!\s*\[[^]{};]*\]")
+OUTER_ATTR_START_RE = re.compile(r"#\s*\[")
+CFG_TOKEN_RE = re.compile(r"\bcfg(?:_attr)?\b")
+ITEM_PRELUDE_RE = re.compile(
+    r"\b(?:mod|fn|struct|enum|impl|trait|use|const|static|type|union|extern|macro_rules)\b"
 )
 UNSAFE_TOKEN_RE = re.compile(r"\bunsafe\b")
 EXTERN_BLOCK_OR_FN_RE = re.compile(r"\bextern\b")
 SYMBOL_EXPORT_ATTR_RE = re.compile(r"\b(?:no_mangle|export_name|link_section)\b")
 INCLUDE_MACRO_RE = re.compile(r"\binclude(?:_str|_bytes)?\s*!")
+ASM_MACRO_RE = re.compile(r"\b(?:global_asm|asm)\s*!")
+
+
+def _has_crate_root_forbid_unsafe(stripped: str) -> bool:
+    """Verify `#![forbid(unsafe_code)]` appears unconditionally at crate-root depth 0."""
+    for m in FORBID_ATTR_RE.finditer(stripped):
+        prefix = stripped[: m.start()]
+        if any(ch in prefix for ch in ("{", "}", ";")):
+            continue
+        depth = 0
+        bad_depth = False
+        for ch in prefix:
+            if ch in ("(", "["):
+                depth += 1
+            elif ch in (")", "]"):
+                depth -= 1
+                if depth < 0:
+                    bad_depth = True
+                    break
+        if bad_depth or depth != 0:
+            continue
+        if ITEM_PRELUDE_RE.search(prefix):
+            continue
+        if OUTER_ATTR_START_RE.search(prefix) or CFG_TOKEN_RE.search(prefix):
+            continue
+        residual = INNER_ATTR_RE.sub(" ", prefix)
+        if residual.strip():
+            continue
+        return True
+    return False
 
 
 def check_unsafe_boundaries(errors: list[str]) -> None:
@@ -353,8 +434,10 @@ def check_unsafe_boundaries(errors: list[str]) -> None:
         for root_rs in roots:
             stripped = strip_rust_comments_and_strings(root_rs.read_text(encoding="utf-8"))
             rel = root_rs.relative_to(ROOT).as_posix()
-            if not FORBID_ATTR_RE.search(stripped):
-                errors.append(f"{crate}: missing active `#![forbid(unsafe_code)]` in {rel}")
+            if not _has_crate_root_forbid_unsafe(stripped):
+                errors.append(
+                    f"{crate}: missing unconditional crate-root `#![forbid(unsafe_code)]` in {rel}"
+                )
             if WEAKEN_UNSAFE_ATTR_RE.search(stripped):
                 errors.append(f"{crate}: forbidden unsafe_code lint override in {rel}")
 
@@ -364,6 +447,9 @@ def check_unsafe_boundaries(errors: list[str]) -> None:
 
         if INCLUDE_MACRO_RE.search(stripped):
             errors.append(f"Forbidden `include*!` macro in {rel} (all sources must be explicit modules)")
+
+        if WEAKEN_UNSAFE_ATTR_RE.search(stripped):
+            errors.append(f"Forbidden unsafe_code lint override in {rel}")
 
         if rel in ALLOWED_UNSAFE_PATHS:
             continue
@@ -380,6 +466,10 @@ def check_unsafe_boundaries(errors: list[str]) -> None:
         if SYMBOL_EXPORT_ATTR_RE.search(without_forbid):
             errors.append(
                 f"Unauthorized symbol export attribute in {rel} (allowed only in {sorted(ALLOWED_UNSAFE_PATHS)})"
+            )
+        if ASM_MACRO_RE.search(without_forbid):
+            errors.append(
+                f"Unauthorized inline assembly macro in {rel} (allowed only in {sorted(ALLOWED_UNSAFE_PATHS)})"
             )
 
 
@@ -410,7 +500,7 @@ def check_plantuml_and_docs_sync(errors: list[str]) -> None:
         "fortran/axiom_metml_mod.f90",
         "c_tests/test_c99_bridge.c",
         ".github/workflows/ci.yml",
-        "docs/USE_CASES_400.md",
+        "docs/USE_CASES_500.md",
     ):
         if not (ROOT / required_rel).exists():
             errors.append(f"Missing required polyglot FFI / CI artifact: {required_rel}")
@@ -467,7 +557,7 @@ def check_plantuml_and_docs_sync(errors: list[str]) -> None:
     if ffi_rs.exists():
         ffi_stripped = strip_rust_comments_and_strings(ffi_rs.read_text(encoding="utf-8"))
         ffi_symbols = re.findall(
-            r'\bpub\s+(?:unsafe\s+)?extern\s+""\s+fn\s+(\w+)', ffi_stripped
+            r'\bpub\s+(?:unsafe\s+)?extern(?:\s+"")?\s+fn\s+(\w+)', ffi_stripped
         )
         if not ffi_symbols:
             errors.append(
@@ -494,12 +584,12 @@ def run_self_tests(errors: list[str]) -> None:
 
     sneaky_2 = "// #![forbid(unsafe_code)]\npub fn f() {}"
     s2 = strip_rust_comments_and_strings(sneaky_2)
-    if FORBID_ATTR_RE.search(s2):
+    if _has_crate_root_forbid_unsafe(s2):
         errors.append("Guard self-test failed: commented-out forbid(unsafe_code) was accepted")
 
     sneaky_3 = 'const S: &str = "#![forbid(unsafe_code)]";\npub fn f() {}'
     s3 = strip_rust_comments_and_strings(sneaky_3)
-    if FORBID_ATTR_RE.search(s3):
+    if _has_crate_root_forbid_unsafe(s3):
         errors.append("Guard self-test failed: string-literal forbid(unsafe_code) was accepted")
 
     sneaky_4 = "fn sneak() { let _ = ('\\'','\"'); unsafe { core::ptr::null::<u8>().read(); } let _ = ('\"','\\''); }"
@@ -513,6 +603,28 @@ def run_self_tests(errors: list[str]) -> None:
     s5 = FORBID_ATTR_RE.sub(" ", strip_rust_comments_and_strings(sneaky_5))
     if not UNSAFE_TOKEN_RE.search(s5):
         errors.append("Guard self-test failed: byte char literal bypass was not detected")
+
+    sneaky_6 = 'm!(bar#""); unsafe { core::ptr::null::<u8>().read(); } // "#'
+    s6 = FORBID_ATTR_RE.sub(" ", strip_rust_comments_and_strings(sneaky_6))
+    if not UNSAFE_TOKEN_RE.search(s6):
+        errors.append(
+            "Guard self-test failed: identifier-suffixed raw-string hallucination bypass was not detected"
+        )
+
+    sneaky_7 = "#[cfg(any())]\n#![forbid(unsafe_code)]\npub fn f() {}"
+    s7 = strip_rust_comments_and_strings(sneaky_7)
+    if _has_crate_root_forbid_unsafe(s7):
+        errors.append("Guard self-test failed: cfg-preceded forbid(unsafe_code) was accepted")
+
+    sneaky_8 = "mod d { #![forbid(unsafe_code)] }\npub fn f() {}"
+    s8 = strip_rust_comments_and_strings(sneaky_8)
+    if _has_crate_root_forbid_unsafe(s8):
+        errors.append("Guard self-test failed: nested-module forbid(unsafe_code) was accepted")
+
+    sneaky_9 = '#![forbid(unsafe_code)]\ncore::arch::global_asm!("nop");'
+    s9 = FORBID_ATTR_RE.sub(" ", strip_rust_comments_and_strings(sneaky_9))
+    if not ASM_MACRO_RE.search(s9):
+        errors.append("Guard self-test failed: global_asm! bypass was not detected")
 
 
 def main() -> int:

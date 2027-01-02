@@ -3,6 +3,28 @@
 
 use metml_core::{repro_sum_f64, AxiomError, AxiomResult};
 
+#[inline]
+fn ensure_finite_scalar(val: f64, index: usize, ctx: &str) -> AxiomResult<()> {
+    if !val.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index,
+            detail: ctx.to_string(),
+        });
+    }
+    Ok(())
+}
+
+#[inline]
+fn ensure_finite_slice(xs: &[f64], ctx: &str) -> AxiomResult<()> {
+    if let Some((idx, _)) = xs.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+        return Err(AxiomError::NonFiniteDetected {
+            index: idx,
+            detail: ctx.to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// Probabilistic Brier Score `BS = (1/N) sum_i (p_i - o_i)^2` and Brier Skill Score `BSS = 1 - BS / BS_ref`.
 pub fn brier_and_skill_score_repro(
     forecast_probs: &[f64],
@@ -12,6 +34,12 @@ pub fn brier_and_skill_score_repro(
     if n == 0 || observed_binary.len() != n {
         return Err(AxiomError::InvalidArgument(
             "forecast_probs and observed_binary must have equal non-zero length".to_string(),
+        ));
+    }
+    ensure_finite_slice(forecast_probs, "brier_and_skill_score_repro forecast_probs")?;
+    if forecast_probs.iter().any(|&p| !(0.0..=1.0).contains(&p)) {
+        return Err(AxiomError::InvalidArgument(
+            "brier_and_skill_score_repro forecast_probs must lie in [0, 1]".to_string(),
         ));
     }
     let obs_f: Vec<f64> = observed_binary.iter().map(|&b| if b { 1.0 } else { 0.0 }).collect();
@@ -25,6 +53,8 @@ pub fn brier_and_skill_score_repro(
     let bs = repro_sum_f64(&bs_terms) / (n as f64);
     let bs_ref = repro_sum_f64(&ref_terms) / (n as f64);
     let bss = if bs_ref > 1e-15 { 1.0 - bs / bs_ref } else { 0.0 };
+    ensure_finite_scalar(bs, 0, "brier_and_skill_score_repro bs")?;
+    ensure_finite_scalar(bss, 1, "brier_and_skill_score_repro bss")?;
     Ok((bs, bss))
 }
 
@@ -44,21 +74,33 @@ pub fn contingency_verification(
     misses: usize,
     correct_negatives: usize,
 ) -> AxiomResult<ContingencyScores> {
-    let total = (hits + false_alarms + misses + correct_negatives) as f64;
-    if total == 0.0 {
+    let total_u128 = (hits as u128)
+        + (false_alarms as u128)
+        + (misses as u128)
+        + (correct_negatives as u128);
+    if total_u128 == 0 {
         return Err(AxiomError::InvalidArgument("empty contingency table".to_string()));
     }
-    let (h, f, m) = (hits as f64, false_alarms as f64, misses as f64);
-    let pod = if h + m > 0.0 { h / (h + m) } else { 0.0 };
-    let far = if h + f > 0.0 { f / (h + f) } else { 0.0 };
-    let csi = if h + f + m > 0.0 { h / (h + f + m) } else { 0.0 };
-    let hits_random = ((h + f) * (h + m)) / total;
-    let denom_ets = h + f + m - hits_random;
+    let total = total_u128 as f64;
+    let h = hits as f64;
+    let f = false_alarms as f64;
+    let hm = ((hits as u128) + (misses as u128)) as f64;
+    let hf = ((hits as u128) + (false_alarms as u128)) as f64;
+    let hfm = ((hits as u128) + (false_alarms as u128) + (misses as u128)) as f64;
+    let pod = if hm > 0.0 { (h / hm).clamp(0.0, 1.0) } else { 0.0 };
+    let far = if hf > 0.0 { (f / hf).clamp(0.0, 1.0) } else { 0.0 };
+    let csi = if hfm > 0.0 { (h / hfm).clamp(0.0, 1.0) } else { 0.0 };
+    let hits_random = (hf * hm) / total;
+    let denom_ets = hfm - hits_random;
     let ets = if denom_ets > 1e-12 {
         (h - hits_random) / denom_ets
     } else {
         0.0
     };
+    ensure_finite_scalar(pod, 0, "contingency_verification pod")?;
+    ensure_finite_scalar(far, 1, "contingency_verification far")?;
+    ensure_finite_scalar(csi, 2, "contingency_verification csi")?;
+    ensure_finite_scalar(ets, 3, "contingency_verification ets")?;
     Ok(ContingencyScores { pod, far, csi, ets })
 }
 
@@ -76,27 +118,62 @@ pub fn optimal_interpolation_1d(
 ) -> AxiomResult<Vec<f64>> {
     let n_grid = grid_pos.len();
     let n_obs = obs_pos.len();
-    if xb.len() != n_grid || obs_val.len() != n_obs || n_obs == 0 || length_scale <= 0.0 {
+    if n_grid == 0
+        || xb.len() != n_grid
+        || n_obs == 0
+        || obs_val.len() != n_obs
+    {
         return Err(AxiomError::InvalidArgument(
-            "invalid dimensions or length_scale for Optimal Interpolation".to_string(),
+            "optimal_interpolation_1d requires non-empty matching grid and observation slices"
+                .to_string(),
         ));
     }
+    ensure_finite_slice(grid_pos, "optimal_interpolation_1d grid_pos")?;
+    ensure_finite_slice(xb, "optimal_interpolation_1d xb")?;
+    ensure_finite_slice(obs_pos, "optimal_interpolation_1d obs_pos")?;
+    ensure_finite_slice(obs_val, "optimal_interpolation_1d obs_val")?;
+    ensure_finite_scalar(sigma_b_sq, 0, "optimal_interpolation_1d sigma_b_sq")?;
+    ensure_finite_scalar(sigma_o_sq, 1, "optimal_interpolation_1d sigma_o_sq")?;
+    ensure_finite_scalar(length_scale, 2, "optimal_interpolation_1d length_scale")?;
+
+    if length_scale <= 0.0 || sigma_b_sq < 0.0 || sigma_o_sq < 0.0 || (sigma_b_sq + sigma_o_sq) <= 0.0
+    {
+        return Err(AxiomError::InvalidArgument(
+            "invalid variances or length_scale for Optimal Interpolation".to_string(),
+        ));
+    }
+    let nn = n_obs
+        .checked_mul(n_obs)
+        .filter(|&len| len <= (isize::MAX as usize) / core::mem::size_of::<f64>())
+        .ok_or_else(|| {
+            AxiomError::InvalidArgument("optimal_interpolation_1d n_obs^2 overflow".to_string())
+        })?;
+
+    if sigma_b_sq == 0.0 {
+        return Ok(xb.to_vec());
+    }
+
     // Build (H B H^T + R) [n_obs x n_obs] and solve via Gaussian elimination with partial pivoting
-    let mut a = vec![0.0f64; n_obs * n_obs];
+    let mut a = vec![0.0f64; nn];
     let mut d = vec![0.0f64; n_obs];
     for p in 0..n_obs {
         // Nearest/linear background interpolation H(x_b) at obs_pos[p]
         let h_xb = interp_1d(grid_pos, xb, obs_pos[p]);
+        ensure_finite_scalar(h_xb, p, "optimal_interpolation_1d h_xb")?;
         d[p] = obs_val[p] - h_xb;
+        ensure_finite_scalar(d[p], p, "optimal_interpolation_1d innovation")?;
         for q in 0..n_obs {
             let dist = (obs_pos[p] - obs_pos[q]) / length_scale;
-            a[p * n_obs + q] = sigma_b_sq * (-0.5 * dist * dist).exp();
+            let mut a_pq = sigma_b_sq * (-0.5 * dist * dist).exp();
             if p == q {
-                a[p * n_obs + q] += sigma_o_sq;
+                a_pq += sigma_o_sq;
             }
+            ensure_finite_scalar(a_pq, p * n_obs + q, "optimal_interpolation_1d cov")?;
+            a[p * n_obs + q] = a_pq;
         }
     }
     let weights = solve_dense_linear(&mut a, &mut d, n_obs)?;
+    ensure_finite_slice(&weights, "optimal_interpolation_1d weights")?;
 
     let mut xa = xb.to_vec();
     for i in 0..n_grid {
@@ -107,11 +184,13 @@ pub fn optimal_interpolation_1d(
             inc += cov * weights[p];
         }
         xa[i] += inc;
+        ensure_finite_scalar(xa[i], i, "optimal_interpolation_1d xa")?;
     }
     Ok(xa)
 }
 
 fn interp_1d(xs: &[f64], ys: &[f64], x: f64) -> f64 {
+    debug_assert!(!xs.is_empty() && xs.len() == ys.len());
     if x <= xs[0] {
         return ys[0];
     }
@@ -138,7 +217,7 @@ fn solve_dense_linear(a: &mut [f64], b: &mut [f64], n: usize) -> AxiomResult<Vec
                 piv = r;
             }
         }
-        if best < 1e-14 {
+        if !best.is_finite() || best < 1e-14 {
             return Err(AxiomError::InvalidArgument(
                 "singular covariance matrix in OI solve".to_string(),
             ));
@@ -206,32 +285,49 @@ pub fn enkf_scalar_update(
     inflation: f64,
 ) -> AxiomResult<Vec<f64>> {
     let m = ens_forecast.len();
-    if m < 2
-        || obs_perturbations.len() != m
-        || !obs_error_var_r.is_finite()
-        || obs_error_var_r <= 0.0
-        || !inflation.is_finite()
-        || inflation <= 0.0
-    {
+    if m < 2 || obs_perturbations.len() != m {
         return Err(AxiomError::InvalidArgument(
-            "EnKF requires >= 2 ensemble members, positive finite R, and matching obs perturbations"
-                .to_string(),
+            "EnKF requires >= 2 ensemble members and matching obs perturbations".to_string(),
         ));
     }
+    ensure_finite_slice(ens_forecast, "enkf_scalar_update ens_forecast")?;
+    ensure_finite_slice(obs_perturbations, "enkf_scalar_update obs_perturbations")?;
+    ensure_finite_scalar(obs_y, 0, "enkf_scalar_update obs_y")?;
+    ensure_finite_scalar(obs_error_var_r, 1, "enkf_scalar_update obs_error_var_r")?;
+    ensure_finite_scalar(inflation, 2, "enkf_scalar_update inflation")?;
+    if obs_error_var_r <= 0.0 || inflation <= 0.0 {
+        return Err(AxiomError::InvalidArgument(
+            "EnKF requires positive obs_error_var_r and inflation".to_string(),
+        ));
+    }
+
     let mean_f = repro_sum_f64(ens_forecast) / (m as f64);
     let mean_eps = repro_sum_f64(obs_perturbations) / (m as f64);
+    ensure_finite_scalar(mean_f, 0, "enkf_scalar_update mean_f")?;
+    ensure_finite_scalar(mean_eps, 1, "enkf_scalar_update mean_eps")?;
+
     let inflated: Vec<f64> = ens_forecast
         .iter()
         .map(|&x| mean_f + inflation * (x - mean_f))
         .collect();
+    ensure_finite_slice(&inflated, "enkf_scalar_update inflated")?;
+
     let var_terms: Vec<f64> = inflated.iter().map(|&x| (x - mean_f).powi(2)).collect();
+    ensure_finite_slice(&var_terms, "enkf_scalar_update var_terms")?;
     let var_f = repro_sum_f64(&var_terms) / ((m - 1) as f64);
-    let k_gain = var_f / (var_f + obs_error_var_r);
-    Ok(inflated
+    ensure_finite_scalar(var_f, 0, "enkf_scalar_update var_f")?;
+    let denom = var_f + obs_error_var_r;
+    ensure_finite_scalar(denom, 1, "enkf_scalar_update denom")?;
+    let k_gain = var_f / denom;
+    ensure_finite_scalar(k_gain, 2, "enkf_scalar_update k_gain")?;
+
+    let out: Vec<f64> = inflated
         .iter()
         .zip(obs_perturbations.iter())
         .map(|(&xf, &eps)| xf + k_gain * ((obs_y + (eps - mean_eps)) - xf))
-        .collect())
+        .collect();
+    ensure_finite_slice(&out, "enkf_scalar_update out")?;
+    Ok(out)
 }
 
 /// Background-innovation Gross-Error & Variational Huber Quality Control (QC):
@@ -245,13 +341,13 @@ pub fn quality_control_huber(
     gross_sigma_cutoff: f64,
     huber_c: f64,
 ) -> Vec<(bool, f64)> {
-    let denom = (sigma_b * sigma_b + sigma_o * sigma_o).sqrt().max(1e-12);
+    let denom = sigma_b.hypot(sigma_o).max(1e-12);
     obs_y
         .iter()
         .zip(bg_hx.iter())
         .map(|(&y, &xb)| {
             let z = (y - xb).abs() / denom;
-            if z > gross_sigma_cutoff {
+            if !z.is_finite() || z > gross_sigma_cutoff {
                 (false, 0.0)
             } else if z <= huber_c {
                 (true, 1.0)
@@ -281,6 +377,36 @@ mod tests {
             (mean_a - exact_kf_mean).abs() < 1e-12,
             "EnKF mean {mean_a} != exact KF posterior mean {exact_kf_mean}"
         );
+    }
+
+    #[test]
+    fn adversarial_assimilation_empty_grid_overflow_and_nan_guards() {
+        // [III-C04] optimal_interpolation_1d empty grid_pos must return Err, never panic in interp_1d
+        assert!(optimal_interpolation_1d(&[], &[], &[0.5], &[1.0], 1.0, 0.1, 1.0).is_err());
+        assert!(
+            optimal_interpolation_1d(&[0.0, 1.0], &[f64::NAN, 1.0], &[0.5], &[1.0], 1.0, 0.1, 1.0)
+                .is_err()
+        );
+        assert!(
+            optimal_interpolation_1d(&[0.0, 1.0], &[0.0, 1.0], &[0.5], &[1.0], -1.0, 0.1, 1.0)
+                .is_err()
+        );
+
+        // [III-C04] contingency_verification sums counts in u128 without usize addition overflow
+        let c = contingency_verification(usize::MAX, usize::MAX, usize::MAX, usize::MAX).unwrap();
+        assert!((c.pod - 0.5).abs() < 1e-12);
+        assert!((c.far - 0.5).abs() < 1e-12);
+        assert!((c.csi - (1.0 / 3.0)).abs() < 1e-12);
+        assert!(c.ets.abs() < 1e-12);
+
+        // [III-H08] Brier & EnKF finiteness and probability domain checks
+        assert!(brier_and_skill_score_repro(&[f64::NAN], &[true]).is_err());
+        assert!(brier_and_skill_score_repro(&[1.2], &[true]).is_err());
+        assert!(brier_and_skill_score_repro(&[-0.1], &[false]).is_err());
+
+        assert!(enkf_scalar_update(&[290.0, f64::NAN], 291.0, &[0.1, -0.1], 1.0, 1.0).is_err());
+        assert!(enkf_scalar_update(&[290.0, 291.0], f64::NAN, &[0.1, -0.1], 1.0, 1.0).is_err());
+        assert!(enkf_scalar_update(&[290.0, 291.0], 291.0, &[0.1, f64::INFINITY], 1.0, 1.0).is_err());
     }
 }
 

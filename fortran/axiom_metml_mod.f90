@@ -1,12 +1,12 @@
-! Fortran 2008 `iso_c_binding` interface module for `rust-metml` (`libmetml_ffi` v0.8).
+! Fortran 2008 `iso_c_binding` interface module for `rust-metml` (`libmetml_ffi` v0.9).
 ! Designed for zero-copy integration with operational Fortran NWP models (e.g., KIM, WRF, MPAS).
 module axiom_metml_mod
   use, intrinsic :: iso_c_binding
   implicit none
   public
 
-  integer(c_int32_t), parameter :: AXIOM_ABI_VERSION_0_8 = int(z'00000800', c_int32_t)
-  integer(c_int32_t), parameter :: METML_ABI_VERSION     = AXIOM_ABI_VERSION_0_8
+  integer(c_int32_t), parameter :: AXIOM_ABI_VERSION_0_9 = int(z'00000900', c_int32_t)
+  integer(c_int32_t), parameter :: METML_ABI_VERSION     = AXIOM_ABI_VERSION_0_9
   integer(c_int32_t), parameter :: AXIOM_OK              = 0_c_int32_t
   integer(c_int32_t), parameter :: AXIOM_ERR_INVALID_ARG = -1_c_int32_t
   integer(c_int32_t), parameter :: AXIOM_ERR_NON_FINITE  = -2_c_int32_t

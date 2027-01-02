@@ -1,21 +1,21 @@
 @startuml metml_layers
 !theme plain
-title rust-metml (MetML v0.8.0) — Strict 10-Crate Pure-Rust All-Algorithms, DL + Earth-System AI Architecture
+title rust-metml (MetML v0.9.0) — Strict 10-Crate Pure-Rust All-Algorithms, Certified DL + Space-Earth AI Architecture
 
 skinparam componentStyle rectangle
 skinparam packageStyle folder
 
-package "Layer 5: Applications, 400-Problem Suite, Benchmarks & Polyglot NWP FFI" {
-  [metml-cli\n(400 Use Cases across 30 Domains: CS/Geometry/Crypto/SciComp,\nCausal/Bandit/Frontier-DL & Earth-System P001-P400)] as CLI
-  [metml-ffi\n(Isolated C99 ABI v0.8 + PanicFirewall\nfor C99 / Python ctypes / KIM Fortran 2008)] as FFI
+package "Layer 5: Applications, 500-Problem Suite, Benchmarks & Polyglot NWP FFI" {
+  [metml-cli\n(500 Use Cases across 36 Domains: Algebra/SAT/Erasure/PDE/Control,\nTDA/Bayes/Causal/Certified-DL & Space-Earth System P001-P500)] as CLI
+  [metml-ffi\n(Isolated C99 ABI v0.9 + PanicFirewall\nfor C99 / Python ctypes / KIM Fortran 2008)] as FFI
 }
 
-package "Layer 4.8: Earth-System, Radar/Sat/Chem/Hydro, 4D-Var/ETKF & Physics AI (#![forbid(unsafe_code)])" {
-  [metml-weather\n(Thermo/PBL/Severe/TC/Climate, WENO5/Rusanov/Arakawa, 4D-Var/ETKF,\nDual-Pol Radar, Planck/OEM, Chapman/Leighton/Plume, Kessler, PM-ET0/Green-Ampt/Muskingum,\nStefan Ice, UNESCO Cabbeling/Munk, Budyko EBM, SHT/KIM, 1D/3D SFNO, NetCDF-3 & GRIB2)] as MET
+package "Layer 4.8: Space-Earth System, Stratosphere, Radar/Sat/Chem/Hydro, 4D-Var & Physics AI (#![forbid(unsafe_code)])" {
+  [metml-weather\n(Space Weather: Plasma MUF/GNSS TEC/Burton Dst/Parker Spiral, TEM/QBO/SSW,\nTides/Tsunami Green/Vialov Ice/Revelle Carbon, Jensen/Weibull/PV NOCT/Fried-Rytov/UHI/VPD-GPP/Contrails,\nWENO5/Rusanov, 4D-Var/ETKF, Dual-Pol Radar, OEM, Chapman/Leighton, SHT/KIM, 1D/3D SFNO, NetCDF-3 & GRIB2)] as MET
 }
 
-package "Layer 4: Statistical/Bayesian/Causal ML, Bandits, Frontier DL/RL/SecAgg & LLM (#![forbid(unsafe_code)])" {
-  [metml-nn\n(K-Means++/Spectral/DBSCAN/GMM/HMM/SVM/KRR/GBDT/GPR/UCB1/Thompson/LinUCB,\nHuber/RANSAC/CQR/iForest/LOF/Pearl-Backdoor/Granger/Kriging, Sinkhorn/FlashAttn-2/sLSTM,\nMamba-2 SSD, Aux-Free MoE, CFM, FNO/PINN/MPNN, DPO, Lion/SAM, Twin-Q, TIES, AWQ, SecAgg, MetLm)] as NN
+package "Layer 4: TDA, Variational/Causal ML, Certified/Mechanistic Frontier DL & LLM (#![forbid(unsafe_code)])" {
+  [metml-nn\n(Vietoris-Rips H0-H1/SSA/Burg/DMD/SINDy/CAVI/Laplace/BP/Chow-Liu/CUSUM-BOCPD/Isomap/CCA/FastICA/Mondrian,\nGPR/LinUCB/Huber/RANSAC/CQR/iForest/LOF/Pearl-Backdoor/Granger/Kriging, Top-K SAE/Patching/IBP/Smoothing,\nEWC/Hypernet/TTT/PRM/ORPO/SAC/CQL/EGNN/Clifford-GA3/RVQ/Tweedie/Watermark/Mamba-2/SecAgg/MetLm)] as NN
   [metml-autograd\n(Reverse Tape VJP, Forward Dual JVP,\nRichardson GradCheck, GradHealth)] as AD
 }
 
@@ -23,17 +23,17 @@ package "Layer 3: Unified SSA + Autotuned Tile/Swizzle Compiler (#![forbid(unsaf
   [metml-ir\n(SSA Graph, DCE/CSE/Fusion, Roofline Tile Autotuner,\nSplit-K, Peak-Liveness & O(sqrt(L)) Checkpointing,\nCodegen: CPU/CUDA/WGSL/MSL/HIP)] as IR
 }
 
-package "Layer 2: Typestate Tensor, Sparse CSR, Linalg, Spectral/FEM, ODEs & Control (#![forbid(unsafe_code)])" {
-  [metml-tensor\n(Tensor<Unchecked|Finite|MaskSafe|Normalized>, Radix COO/CSR, Safetensors v1,\nLU/Cholesky/QR/Eigen/SVD/Lanczos/Padé, CG/PCG/GMRES/Multigrid, 1D FEM, Chebyshev,\nGauss-Kronrod, Splines, Brent/Broyden, BDF1/RK45/Verlet, Box/AL-QP, NMF, L-BFGS/LASSO/Simplex/DLQR)] as TENSOR
+package "Layer 2: Typestate Tensor, Sparse CSR, Tensor Decomp, Spectral/TVD PDEs & Control (#![forbid(unsafe_code)])" {
+  [metml-tensor\n(Tensor<Unchecked|Finite|MaskSafe|Normalized>, Radix COO/CSR, Safetensors v1,\nLU/Cholesky/QR/Eigen/SVD/rSVD/3D-HOSVD/Sylvester/Lanczos/Padé, CG/PCG/GMRES/BiCGSTAB/ILU(0)/Multigrid,\n1D FEM/Chebyshev/2D ADI/Burgers/TVD MUSCL/Eikonal/TV/IP-QP/Golub-Welsch/Wynn/Yoshida-4th/Kabsch/MPC/UKF)] as TENSOR
 }
 
 package "Layer 1: Multi-Hardware HAL, SIMD & AMP" {
   [metml-hal\n(AVX-512F + AVX2+FMA + Scoped Threads,\nLive PAL Bridges: Vulkan PhysicalDevice/ComputeQueues,\nCUDA/NVRTC/ROCm/TPU, Slab MemoryPool, AMP)] as HAL
 }
 
-package "Layer 0: Substrate, CS/Graph/Signal/Geometry/Crypto Algorithms, Metaheuristics & OS Firewall" {
+package "Layer 0: Substrate, Algebra/SAT/CS/Graph/Geometry/Erasure/Crypto, Metaheuristics & OS Firewall" {
   [metml-pal\n(Isolated unsafe OS Firewall:\ndlopen/dlsym/dlclose, ForkEpoch,\nNUMA/HugePage, 64B AlignedBuffer, CPUID)] as PAL
-  [metml-core\n(#![forbid(unsafe_code)]:\nFP8/MXFP4/NF4/BitPacked DTypes, Philox4x32-10, 106-bit DoubleDouble,\nFFT/Welch/Haar/Db4, Dijkstra/Bellman-Ford/Floyd/Kruskal/Dinic/Hungarian/Tarjan/Knapsack/DTW/Huffman/CMS,\nConvexHull/Clip/RDP/KDTree/Fenwick/SegTree/SA/BWT/Bloom/HLL/CRC32/Hamming84/SHA256/HMAC/Shamir)] as CORE
+  [metml-core\n(#![forbid(unsafe_code)]:\nFP8/MXFP4/NF4/BitPacked DTypes, Philox4x32-10, 106-bit DoubleDouble,\nNTT/Garner-CRT/DPLL/2-SAT/Hopcroft-Karp/Stoer-Wagner/Gale-Shapley/Aho-Corasick/Manacher/LZ77/RS-GF256,\nQuadtree2D/ExactCover/ChaCha20/SipHash24, FFT/Db4/Dijkstra/Dinic/Hungarian/Tarjan/SHA256/HMAC/Shamir)] as CORE
 }
 
 CLI --> MET

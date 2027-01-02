@@ -26,18 +26,31 @@ pub fn rossby_haurwitz_wave(grid: &LatLonGrid, phase_rad: f64, wavenumber: usize
     out
 }
 
+#[inline]
+fn ensure_finite_slice(xs: &[f64], ctx: &str) -> AxiomResult<()> {
+    if let Some((idx, _)) = xs.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+        return Err(AxiomError::NonFiniteDetected {
+            index: idx,
+            detail: ctx.to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// Spherical horizontal gradient `(df/dx, df/dy)` in `1/m` using periodic-longitude central differences
 /// and 2nd-order non-uniform 3-point Lagrange latitude differences on Gaussian grids.
 pub fn spherical_gradient(grid: &LatLonGrid, field: &[f64]) -> AxiomResult<(Vec<f64>, Vec<f64>)> {
-    if field.len() != grid.num_cells() {
+    let n_cells = grid.num_cells();
+    if field.len() != n_cells {
         return Err(AxiomError::ShapeMismatch {
             expected: vec![grid.n_lat, grid.n_lon],
             actual: vec![field.len()],
         });
     }
+    ensure_finite_slice(field, "spherical_gradient field")?;
     let dlon = TAU / (grid.n_lon as f64);
-    let mut df_dx = vec![0.0f64; grid.num_cells()];
-    let mut df_dy = vec![0.0f64; grid.num_cells()];
+    let mut df_dx = vec![0.0f64; n_cells];
+    let mut df_dy = vec![0.0f64; n_cells];
     let inv_r = 1.0 / EARTH_RADIUS_M;
 
     for i in 0..grid.n_lat {
@@ -69,20 +82,25 @@ pub fn spherical_gradient(grid: &LatLonGrid, field: &[f64]) -> AxiomResult<(Vec<
             df_dy[idx] = df_dlat * inv_r;
         }
     }
+    ensure_finite_slice(&df_dx, "spherical_gradient df_dx")?;
+    ensure_finite_slice(&df_dy, "spherical_gradient df_dy")?;
     Ok((df_dx, df_dy))
 }
 
 /// Spherical horizontal divergence `(1/(R cos phi)) * (du/dlon + d(v cos phi)/dlat)`
 /// using 2nd-order non-uniform 3-point Lagrange latitude differences on Gaussian grids.
 pub fn spherical_divergence(grid: &LatLonGrid, u: &[f64], v: &[f64]) -> AxiomResult<Vec<f64>> {
-    if u.len() != grid.num_cells() || v.len() != grid.num_cells() {
+    let n_cells = grid.num_cells();
+    if u.len() != n_cells || v.len() != n_cells {
         return Err(AxiomError::ShapeMismatch {
             expected: vec![grid.n_lat, grid.n_lon],
             actual: vec![u.len()],
         });
     }
+    ensure_finite_slice(u, "spherical_divergence u")?;
+    ensure_finite_slice(v, "spherical_divergence v")?;
     let dlon = TAU / (grid.n_lon as f64);
-    let mut div = vec![0.0f64; grid.num_cells()];
+    let mut div = vec![0.0f64; n_cells];
     for i in 0..grid.n_lat {
         let cos_lat = grid.lat_rad[i].cos().max(1e-4);
         for j in 0..grid.n_lon {
@@ -110,6 +128,7 @@ pub fn spherical_divergence(grid: &LatLonGrid, u: &[f64], v: &[f64]) -> AxiomRes
             div[i * grid.n_lon + j] = (du_dlon + dvcos_dlat) / (EARTH_RADIUS_M * cos_lat);
         }
     }
+    ensure_finite_slice(&div, "spherical_divergence output")?;
     Ok(div)
 }
 
@@ -126,15 +145,60 @@ pub fn hydrostatic_balance_residual(
             "hydrostatic profile arrays must have equal length >= 2".to_string(),
         ));
     }
+    ensure_finite_slice(geopotential, "hydrostatic_balance_residual geopotential")?;
+    ensure_finite_slice(virtual_temp_k, "hydrostatic_balance_residual virtual_temp_k")?;
+    ensure_finite_slice(pressure_pa, "hydrostatic_balance_residual pressure_pa")?;
+    if pressure_pa.iter().any(|&p| p <= 0.0) || virtual_temp_k.iter().any(|&tv| tv <= 0.0) {
+        return Err(AxiomError::InvalidArgument(
+            "hydrostatic_balance_residual requires strictly positive pressure_pa and virtual_temp_k"
+                .to_string(),
+        ));
+    }
+    if pressure_pa[1] == pressure_pa[0] {
+        return Err(AxiomError::InvalidArgument(
+            "hydrostatic_balance_residual rejects duplicate pressure levels".to_string(),
+        ));
+    }
+    let decreasing = pressure_pa[1] < pressure_pa[0];
     let mut sq_terms = Vec::with_capacity(n - 1);
     for k in 0..(n - 1) {
+        let monotone = if decreasing {
+            pressure_pa[k + 1] < pressure_pa[k]
+        } else {
+            pressure_pa[k + 1] > pressure_pa[k]
+        };
+        if !monotone {
+            return Err(AxiomError::InvalidArgument(
+                "hydrostatic_balance_residual requires strictly monotone distinct pressure levels"
+                    .to_string(),
+            ));
+        }
         let d_phi = geopotential[k + 1] - geopotential[k];
         let d_lnp = (pressure_pa[k + 1] / pressure_pa[k]).ln();
-        let tv_mid = 0.5 * (virtual_temp_k[k] + virtual_temp_k[k + 1]);
+        if !d_lnp.is_finite() || d_lnp == 0.0 {
+            return Err(AxiomError::InvalidArgument(
+                "hydrostatic_balance_residual degenerate log-pressure step".to_string(),
+            ));
+        }
+        let tv_mid = 0.5 * virtual_temp_k[k] + 0.5 * virtual_temp_k[k + 1];
         let res = d_phi / d_lnp + RD_DRY_AIR * tv_mid;
-        sq_terms.push(res * res);
+        let sq = res * res;
+        if !sq.is_finite() {
+            return Err(AxiomError::NonFiniteDetected {
+                index: k,
+                detail: "hydrostatic_balance_residual sq_term".to_string(),
+            });
+        }
+        sq_terms.push(sq);
     }
-    Ok(repro_sum_f64(&sq_terms) / ((n - 1) as f64))
+    let mse = repro_sum_f64(&sq_terms) / ((n - 1) as f64);
+    if !mse.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "hydrostatic_balance_residual mse".to_string(),
+        });
+    }
+    Ok(mse)
 }
 
 /// Breakdown of combined data + physics conservation loss.
@@ -158,12 +222,31 @@ pub fn mass_conserving_mse_loss_and_grad(
     lambda_mass: f64,
 ) -> AxiomResult<(PhysicsLossReport, Vec<f64>)> {
     let n = grid.num_cells();
-    if pred.len() != n || target.len() != n || initial_state.len() != n {
+    if pred.len() != n
+        || target.len() != n
+        || initial_state.len() != n
+        || grid.cell_weights.len() != n
+    {
         return Err(AxiomError::ShapeMismatch {
             expected: vec![grid.n_lat, grid.n_lon],
             actual: vec![pred.len()],
         });
     }
+    if !lambda_mass.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "mass_conserving_mse_loss_and_grad lambda_mass".to_string(),
+        });
+    }
+    if lambda_mass < 0.0 {
+        return Err(AxiomError::InvalidArgument(
+            "mass_conserving_mse_loss_and_grad requires lambda_mass >= 0".to_string(),
+        ));
+    }
+    ensure_finite_slice(pred, "mass_conserving_mse_loss_and_grad pred")?;
+    ensure_finite_slice(target, "mass_conserving_mse_loss_and_grad target")?;
+    ensure_finite_slice(initial_state, "mass_conserving_mse_loss_and_grad initial_state")?;
+
     let mut mse_terms = Vec::with_capacity(n);
     let mut mass_terms = Vec::with_capacity(n);
     for i in 0..n {
@@ -172,10 +255,22 @@ pub fn mass_conserving_mse_loss_and_grad(
         mse_terms.push(w * err * err);
         mass_terms.push(w * (pred[i] - initial_state[i]));
     }
+    ensure_finite_slice(&mse_terms, "mass_conserving_mse_loss_and_grad mse_terms")?;
+    ensure_finite_slice(&mass_terms, "mass_conserving_mse_loss_and_grad mass_terms")?;
     let area_mse = repro_sum_f64(&mse_terms);
     let mass_drift = repro_sum_f64(&mass_terms);
     let mass_penalty = lambda_mass * mass_drift * mass_drift;
     let total_loss = area_mse + mass_penalty;
+    if !area_mse.is_finite()
+        || !mass_drift.is_finite()
+        || !mass_penalty.is_finite()
+        || !total_loss.is_finite()
+    {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "mass_conserving_mse_loss_and_grad loss".to_string(),
+        });
+    }
 
     let mut grad = Vec::with_capacity(n);
     for i in 0..n {
@@ -183,6 +278,7 @@ pub fn mass_conserving_mse_loss_and_grad(
         let g = 2.0 * w * (pred[i] - target[i]) + 2.0 * lambda_mass * mass_drift * w;
         grad.push(g);
     }
+    ensure_finite_slice(&grad, "mass_conserving_mse_loss_and_grad grad")?;
 
     Ok((
         PhysicsLossReport {
@@ -224,11 +320,15 @@ pub fn area_weighted_ensemble_crps_repro(
         ));
     }
     let n = grid.num_cells();
-    if truth.len() != n || members.iter().any(|m| m.len() != n) {
+    if truth.len() != n || grid.cell_weights.len() != n || members.iter().any(|m| m.len() != n) {
         return Err(AxiomError::ShapeMismatch {
             expected: vec![m_count, grid.n_lat, grid.n_lon],
             actual: vec![m_count, truth.len()],
         });
+    }
+    ensure_finite_slice(truth, "area_weighted_ensemble_crps_repro truth")?;
+    for member in members {
+        ensure_finite_slice(member, "area_weighted_ensemble_crps_repro member")?;
     }
 
     let inv_m = 1.0 / (m_count as f64);
@@ -252,10 +352,10 @@ pub fn area_weighted_ensemble_crps_repro(
         vals.sort_by(|a, b| a.total_cmp(b));
         let mut gini_half = 0.0;
         for (rank, &x_sorted) in vals.iter().enumerate() {
-            let coeff = (2 * rank + 1) as f64 - (m_count as f64);
+            let coeff = 2.0 * (rank as f64) + 1.0 - (m_count as f64);
             gini_half += coeff * x_sorted;
         }
-        let crps_i = sum_abs_err * inv_m - gini_half * inv_m2;
+        let crps_i = (sum_abs_err * inv_m - gini_half * inv_m2).max(0.0);
         crps_terms.push(w * crps_i);
 
         let mean_x = sum_x * inv_m;
@@ -272,10 +372,14 @@ pub fn area_weighted_ensemble_crps_repro(
         }
     }
 
-    let crps = repro_sum_f64(&crps_terms);
-    let ensemble_mean_rmse = repro_sum_f64(&mse_terms).sqrt();
+    ensure_finite_slice(&crps_terms, "area_weighted_ensemble_crps_repro crps_terms")?;
+    ensure_finite_slice(&mse_terms, "area_weighted_ensemble_crps_repro mse_terms")?;
+    ensure_finite_slice(&var_terms, "area_weighted_ensemble_crps_repro var_terms")?;
+
+    let crps = repro_sum_f64(&crps_terms).max(0.0);
+    let ensemble_mean_rmse = repro_sum_f64(&mse_terms).max(0.0).sqrt();
     let ensemble_spread = if m_count > 1 {
-        repro_sum_f64(&var_terms).sqrt()
+        repro_sum_f64(&var_terms).max(0.0).sqrt()
     } else {
         0.0
     };
@@ -284,6 +388,16 @@ pub fn area_weighted_ensemble_crps_repro(
     } else {
         0.0
     };
+    if !crps.is_finite()
+        || !ensemble_mean_rmse.is_finite()
+        || !ensemble_spread.is_finite()
+        || !spread_skill_ratio.is_finite()
+    {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "area_weighted_ensemble_crps_repro metrics".to_string(),
+        });
+    }
 
     Ok(EnsembleSkillReport {
         crps,

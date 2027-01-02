@@ -230,6 +230,10 @@ impl IrGraph {
     }
 
     pub fn rmsnorm(&mut self, input: NodeId, weight: NodeId, eps: f32) -> NodeId {
+        assert!(
+            eps.is_finite() && eps > 0.0,
+            "IrGraph::rmsnorm requires finite eps > 0"
+        );
         let shape = self.nodes[input.0].shape.clone();
         let w_shape = &self.nodes[weight.0].shape;
         assert!(

@@ -1511,7 +1511,13 @@ mod tests {
             .iter()
             .zip(field.iter())
             .map(|(a, b)| (a - b).abs())
-            .fold(0.0f64, f64::max);
+            .fold(0.0f64, |acc, x| {
+                if acc.is_nan() || x.is_nan() {
+                    f64::NAN
+                } else {
+                    acc.max(x)
+                }
+            });
         assert!(max_err < 1e-4, "WMO Template 5.0 (R, E, D) max_err={max_err}");
 
         // Adversarial OOM / shift bomb: forge Ni = Nj = 65535 (4.29B points) and bpv = 33 in a tiny buffer

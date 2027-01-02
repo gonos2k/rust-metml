@@ -8,9 +8,9 @@
 extern "C" {
 #endif
 
-#define AXIOM_ABI_VERSION     0x00000800u
-#define METML_ABI_VERSION     0x00000800u
-#define AXIOM_ABI_VERSION_0_8 0x00000800u
+#define AXIOM_ABI_VERSION     0x00000900u
+#define METML_ABI_VERSION     0x00000900u
+#define AXIOM_ABI_VERSION_0_9 0x00000900u
 
 #define AXIOM_OK              0
 #define AXIOM_ERR_INVALID_ARG (-1)

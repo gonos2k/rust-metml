@@ -22,13 +22,7 @@ const CAT22: &str = "22. 최적수송·플래시어텐션·강화학습·설명�
 
 #[inline]
 fn max_nan(iter: impl IntoIterator<Item = f64>) -> f64 {
-    iter.into_iter().fold(0.0_f64, |acc, x| {
-        if acc.is_nan() || x.is_nan() {
-            f64::NAN
-        } else {
-            acc.max(x)
-        }
-    })
+    super::max_nan_f64(iter)
 }
 
 pub fn run_p236_to_p268() -> Vec<UseCaseResult> {
@@ -1033,7 +1027,7 @@ fn p267_focal_loss_extreme_tornado_class_imbalance_focus() -> UseCaseResult {
 
 fn p268_knowledge_distillation_temperature_kl_transfer() -> UseCaseResult {
     let softmax_t = |z: &[f64], temp: f64| -> Vec<f64> {
-        let m = z.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let m = max_nan(z.iter().copied());
         let exps: Vec<f64> = z.iter().map(|&v| ((v - m) / temp).exp()).collect();
         let s: f64 = exps.iter().sum();
         exps.into_iter().map(|e| e / s).collect()

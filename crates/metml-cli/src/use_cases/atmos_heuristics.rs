@@ -186,11 +186,7 @@ fn p136_astar_maritime_typhoon_routing() -> UseCaseResult {
         }
     }
     let route = weather_routing_astar_typhoon(rows, cols, &wind, 25.0, (7, 1), (7, 14)).unwrap();
-    let max_encountered = route
-        .path
-        .iter()
-        .map(|&(r, c)| wind[r * cols + c])
-        .fold(0.0f64, f64::max);
+    let max_encountered = super::max_nan_f64(route.path.iter().map(|&(r, c)| wind[r * cols + c]));
     let detoured = route.path.iter().any(|&(r, _)| r <= 4 || r >= 11);
     let ok = max_encountered < 25.0 && detoured;
     UseCaseResult::new(
@@ -209,12 +205,10 @@ fn p137_submodular_greedy_aws_sensor_network() -> UseCaseResult {
         sites
             .iter()
             .map(|&(gx, gy)| {
-                sel.iter()
-                    .map(|&s| {
-                        let d2 = (gx - sites[s].0).powi(2) + (gy - sites[s].1).powi(2);
-                        (-0.5 * d2).exp()
-                    })
-                    .fold(0.0f64, f64::max)
+                super::max_nan_f64(sel.iter().map(|&s| {
+                    let d2 = (gx - sites[s].0).powi(2) + (gy - sites[s].1).powi(2);
+                    (-0.5 * d2).exp()
+                }))
             })
             .sum()
     });
@@ -222,13 +216,10 @@ fn p137_submodular_greedy_aws_sensor_network() -> UseCaseResult {
     let clustered_val: f64 = sites
         .iter()
         .map(|&(gx, gy)| {
-            [0usize, 1, 4, 5]
-                .iter()
-                .map(|&s| {
-                    let d2 = (gx - sites[s].0).powi(2) + (gy - sites[s].1).powi(2);
-                    (-0.5 * d2).exp()
-                })
-                .fold(0.0f64, f64::max)
+            super::max_nan_f64([0usize, 1, 4, 5].iter().map(|&s| {
+                let d2 = (gx - sites[s].0).powi(2) + (gy - sites[s].1).powi(2);
+                (-0.5 * d2).exp()
+            }))
         })
         .sum();
     // Submodularity diminishing returns: marginal gains are non-increasing
@@ -323,14 +314,15 @@ fn p140_tabu_search_doppler_radar_siting() -> UseCaseResult {
         let clutter: f64 = chosen.iter().map(|&i| site_coords[i].2).sum();
         let mut blind_dist = 0.0;
         for t in 0..12 {
-            let min_d = chosen
-                .iter()
-                .map(|&s| {
+            let min_d = if chosen.is_empty() {
+                f64::INFINITY
+            } else {
+                super::min_nan_f64(chosen.iter().map(|&s| {
                     ((site_coords[t].0 - site_coords[s].0).powi(2)
                         + (site_coords[t].1 - site_coords[s].1).powi(2))
                     .sqrt()
-                })
-                .fold(f64::INFINITY, f64::min);
+                }))
+            };
             blind_dist += min_d * 0.25;
         }
         clutter + blind_dist
@@ -574,7 +566,7 @@ fn p146_nelder_mead_ebm_climate_calibration() -> UseCaseResult {
 }
 
 fn p147_bayesian_gp_ei_sfno_lr_tuning() -> UseCaseResult {
-    // Use 1D Gaussian Process + Expected Improvement (EI) to tune log10(LR) in [-1.8, 0.3] for 30-step 2-block nonlinear SFNO training!
+    // Use 1D Gaussian Process + Expected Improvement (EI) to tune log10(LR) in [-1.8, 0.3] for 36-step 2-block nonlinear SFNO training!
     let grid = LatLonGrid::gaussian(8, 16);
     let x0 = rossby_haurwitz_wave(&grid, 0.0, 3);
     let y1 = rossby_haurwitz_wave(&grid, 0.25, 3);
@@ -585,21 +577,21 @@ fn p147_bayesian_gp_ei_sfno_lr_tuning() -> UseCaseResult {
             let lr = 10.0f64.powf(log_lr);
             let mut sfno = SfnoForecaster::new(grid.clone(), 5);
             let mut rmse = 10.0;
-            for _ in 0..30 {
+            for _ in 0..36 {
                 if let Ok(m) = sfno.train_step(&x0, &y1, &climo, lr, 2.0) {
                     rmse = if m.rmse.is_finite() { m.rmse } else { 10.0 };
                 }
             }
             rmse
         });
-    let worst_init = ys[..3].iter().copied().fold(0.0f64, f64::max);
+    let worst_init = super::max_nan_f64(ys[..3].iter().copied());
     let ok = best_rmse < 0.03 && best_rmse < worst_init * 0.2;
     UseCaseResult::new(
         "P147",
         CAT14,
         "1D 가우시안 프로세스(GP) + 기대개선량(EI) 베이지안 최적화 휴리스틱 SFNO 학습률 탐색",
         ok,
-        format!("10회 평가 최적 LR=10^({best_log_lr:.2})={:.3} -> 30스텝 비선형 SFNO RMSE={best_rmse:.5}", 10.0f64.powf(best_log_lr)),
+        format!("10회 평가 최적 LR=10^({best_log_lr:.2})={:.3} -> 36스텝 비선형 SFNO RMSE={best_rmse:.5}", 10.0f64.powf(best_log_lr)),
     )
 }
 
@@ -637,10 +629,9 @@ fn p149_ensemble_spread_targeted_observations() -> UseCaseResult {
     let (targets, _, score) = submodular_greedy_maximize(n, 2, |sel| {
         (0..n)
             .map(|j| {
-                let red = sel
-                    .iter()
-                    .map(|&s| (-((j as f64 - s as f64).abs()) / 2.5).exp())
-                    .fold(0.0f64, f64::max);
+                let red = super::max_nan_f64(
+                    sel.iter().map(|&s| (-((j as f64 - s as f64).abs()) / 2.5).exp()),
+                );
                 ens_var[j] * impact[j] * red
             })
             .sum()

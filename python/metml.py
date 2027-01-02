@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency Python 3 ctypes bridge for `rust-metml` (`libmetml_ffi` v0.8)."""
+"""Zero-dependency Python 3 ctypes bridge for `rust-metml` (`libmetml_ffi` v0.9)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import platform
 import sys
 import tempfile
 
-AXIOM_ABI_VERSION = 0x0000_0800
+AXIOM_ABI_VERSION = 0x0000_0900
 METML_ABI_VERSION = AXIOM_ABI_VERSION
 
 
@@ -28,8 +28,15 @@ def _default_lib_path() -> pathlib.Path:
 
 
 def _require_non_neg_int(name: str, val: int, minimum: int = 0) -> int:
-    if not isinstance(val, int) or isinstance(val, bool) or val < minimum:
-        raise ValueError(f"{name} must be an int >= {minimum}, got {val!r}")
+    if (
+        not isinstance(val, int)
+        or isinstance(val, bool)
+        or val < minimum
+        or not (val < (1 << (ctypes.sizeof(ctypes.c_size_t) * 8)))
+    ):
+        raise ValueError(
+            f"{name} must be an int >= {minimum} fitting in c_size_t, got {val!r}"
+        )
     return val
 
 
@@ -308,9 +315,11 @@ def main() -> int:
     c = native.gemm_f32([1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0], 2, 2, 2)
     assert math.isclose(c[0], 19.0, rel_tol=1e-5) and math.isclose(c[3], 50.0, rel_tol=1e-5)
 
-    # Adversarial checks: negative dims and short buffers must raise ValueError before crossing FFI
+    # Adversarial checks: negative dims, c_size_t overflow, and short buffers must raise ValueError before crossing FFI
+    oversized_size_t = 1 << (ctypes.sizeof(ctypes.c_size_t) * 8)
     for bad_call in (
         lambda: native.gemm_f32([1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 3.0, 4.0], -2, -2, 1),
+        lambda: native.sht_roundtrip_err(16, 32, oversized_size_t),
         lambda: native.weather_area_rmse_repro(4, 8, [1.0] * 32, [1.0] * 10),
     ):
         try:

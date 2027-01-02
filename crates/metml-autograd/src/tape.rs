@@ -171,6 +171,17 @@ impl Tape {
         id
     }
 
+    #[inline]
+    fn get_node(&self, id: VarId) -> AxiomResult<&TapeNode> {
+        self.nodes.get(id.0).ok_or_else(|| {
+            AxiomError::InvalidArgument(format!(
+                "Tape VarId({}) out of bounds for tape with {} nodes",
+                id.0,
+                self.nodes.len()
+            ))
+        })
+    }
+
     pub fn value(&self, id: VarId) -> &[f32] {
         &self.nodes[id.0].data
     }
@@ -180,37 +191,42 @@ impl Tape {
     }
 
     pub fn tensor(&self, id: VarId) -> AxiomResult<Tensor<Finite>> {
-        Tensor::<Finite>::from_vec(self.nodes[id.0].data.clone(), self.nodes[id.0].shape.clone())
+        let node = self.get_node(id)?;
+        Tensor::<Finite>::from_vec(node.data.clone(), node.shape.clone())
     }
 
     pub fn add(&mut self, a: VarId, b: VarId) -> AxiomResult<VarId> {
-        let sa = self.nodes[a.0].shape.clone();
-        let sb = self.nodes[b.0].shape.clone();
-        let out = if sa == sb {
-            self.nodes[a.0]
-                .data
-                .iter()
-                .zip(self.nodes[b.0].data.iter())
-                .map(|(&x, &y)| x + y)
-                .collect()
-        } else if sa.len() == 2 && sb.len() == 1 && sa[1] == sb[0] {
-            let cols = sa[1];
-            if cols == 0 {
-                Vec::new()
-            } else {
-                let mut v = Vec::with_capacity(self.nodes[a.0].data.len());
-                for row in self.nodes[a.0].data.chunks(cols) {
-                    for (&x, &y) in row.iter().zip(self.nodes[b.0].data.iter()) {
-                        v.push(x + y);
+        let (sa, out) = {
+            let na = self.get_node(a)?;
+            let nb = self.get_node(b)?;
+            let sa = na.shape.clone();
+            let sb = &nb.shape;
+            let out = if &sa == sb {
+                na.data
+                    .iter()
+                    .zip(nb.data.iter())
+                    .map(|(&x, &y)| x + y)
+                    .collect()
+            } else if sa.len() == 2 && sb.len() == 1 && sa[1] == sb[0] {
+                let cols = sa[1];
+                if cols == 0 {
+                    Vec::new()
+                } else {
+                    let mut v = Vec::with_capacity(na.data.len());
+                    for row in na.data.chunks(cols) {
+                        for (&x, &y) in row.iter().zip(nb.data.iter()) {
+                            v.push(x + y);
+                        }
                     }
+                    v
                 }
-                v
-            }
-        } else {
-            return Err(AxiomError::ShapeMismatch {
-                expected: sa,
-                actual: sb,
-            });
+            } else {
+                return Err(AxiomError::ShapeMismatch {
+                    expected: sa,
+                    actual: sb.clone(),
+                });
+            };
+            (sa, out)
         };
         let id = VarId(self.nodes.len());
         self.nodes.push(TapeNode {
@@ -222,33 +238,37 @@ impl Tape {
     }
 
     pub fn sub(&mut self, a: VarId, b: VarId) -> AxiomResult<VarId> {
-        let sa = self.nodes[a.0].shape.clone();
-        let sb = self.nodes[b.0].shape.clone();
-        let out = if sa == sb {
-            self.nodes[a.0]
-                .data
-                .iter()
-                .zip(self.nodes[b.0].data.iter())
-                .map(|(&x, &y)| x - y)
-                .collect()
-        } else if sa.len() == 2 && sb.len() == 1 && sa[1] == sb[0] {
-            let cols = sa[1];
-            if cols == 0 {
-                Vec::new()
-            } else {
-                let mut v = Vec::with_capacity(self.nodes[a.0].data.len());
-                for row in self.nodes[a.0].data.chunks(cols) {
-                    for (&x, &y) in row.iter().zip(self.nodes[b.0].data.iter()) {
-                        v.push(x - y);
+        let (sa, out) = {
+            let na = self.get_node(a)?;
+            let nb = self.get_node(b)?;
+            let sa = na.shape.clone();
+            let sb = &nb.shape;
+            let out = if &sa == sb {
+                na.data
+                    .iter()
+                    .zip(nb.data.iter())
+                    .map(|(&x, &y)| x - y)
+                    .collect()
+            } else if sa.len() == 2 && sb.len() == 1 && sa[1] == sb[0] {
+                let cols = sa[1];
+                if cols == 0 {
+                    Vec::new()
+                } else {
+                    let mut v = Vec::with_capacity(na.data.len());
+                    for row in na.data.chunks(cols) {
+                        for (&x, &y) in row.iter().zip(nb.data.iter()) {
+                            v.push(x - y);
+                        }
                     }
+                    v
                 }
-                v
-            }
-        } else {
-            return Err(AxiomError::ShapeMismatch {
-                expected: sa,
-                actual: sb,
-            });
+            } else {
+                return Err(AxiomError::ShapeMismatch {
+                    expected: sa,
+                    actual: sb.clone(),
+                });
+            };
+            (sa, out)
         };
         let id = VarId(self.nodes.len());
         self.nodes.push(TapeNode {
@@ -260,20 +280,24 @@ impl Tape {
     }
 
     pub fn mul(&mut self, a: VarId, b: VarId) -> AxiomResult<VarId> {
-        let sa = self.nodes[a.0].shape.clone();
-        let sb = self.nodes[b.0].shape.clone();
-        if sa != sb {
-            return Err(AxiomError::ShapeMismatch {
-                expected: sa,
-                actual: sb,
-            });
-        }
-        let out: Vec<f32> = self.nodes[a.0]
-            .data
-            .iter()
-            .zip(self.nodes[b.0].data.iter())
-            .map(|(&x, &y)| x * y)
-            .collect();
+        let (sa, out) = {
+            let na = self.get_node(a)?;
+            let nb = self.get_node(b)?;
+            let sa = na.shape.clone();
+            if sa != nb.shape {
+                return Err(AxiomError::ShapeMismatch {
+                    expected: sa,
+                    actual: nb.shape.clone(),
+                });
+            }
+            let out: Vec<f32> = na
+                .data
+                .iter()
+                .zip(nb.data.iter())
+                .map(|(&x, &y)| x * y)
+                .collect();
+            (sa, out)
+        };
         let id = VarId(self.nodes.len());
         self.nodes.push(TapeNode {
             data: out,
@@ -297,18 +321,23 @@ impl Tape {
 
     /// 2D Matrix multiplication `C[m, n] = A[m, k] @ B[k, n]` via `metml-hal` AVX-512F / AVX2+FMA GEMM.
     pub fn matmul(&mut self, a: VarId, b: VarId) -> AxiomResult<VarId> {
-        let sa = &self.nodes[a.0].shape;
-        let sb = &self.nodes[b.0].shape;
-        if sa.len() != 2 || sb.len() != 2 || sa[1] != sb[0] {
-            return Err(AxiomError::ShapeMismatch {
-                expected: sa.clone(),
-                actual: sb.clone(),
-            });
-        }
-        let (m, k, n) = (sa[0], sa[1], sb[1]);
-        let mn = checked_numel(&[m, n])?;
-        let mut out = vec![0.0f32; mn];
-        matmul_f32(&self.nodes[a.0].data, &self.nodes[b.0].data, &mut out, m, k, n);
+        let (m, k, n, out) = {
+            let na = self.get_node(a)?;
+            let nb = self.get_node(b)?;
+            let sa = &na.shape;
+            let sb = &nb.shape;
+            if sa.len() != 2 || sb.len() != 2 || sa[1] != sb[0] {
+                return Err(AxiomError::ShapeMismatch {
+                    expected: sa.clone(),
+                    actual: sb.clone(),
+                });
+            }
+            let (m, k, n) = (sa[0], sa[1], sb[1]);
+            let mn = checked_numel(&[m, n])?;
+            let mut out = vec![0.0f32; mn];
+            matmul_f32(&na.data, &nb.data, &mut out, m, k, n);
+            (m, k, n, out)
+        };
         let id = VarId(self.nodes.len());
         self.nodes.push(TapeNode {
             data: out,
@@ -320,24 +349,29 @@ impl Tape {
 
     /// RMSNorm over last dimension.
     pub fn rmsnorm(&mut self, x: VarId, w: VarId, eps: f32) -> AxiomResult<VarId> {
-        let sx = self.nodes[x.0].shape.clone();
-        let sw = &self.nodes[w.0].shape;
-        if sx.is_empty() || sw.len() != 1 || sw[0] == 0 || sx.last() != Some(&sw[0]) {
-            return Err(AxiomError::ShapeMismatch {
-                expected: vec![*sx.last().unwrap_or(&0)],
-                actual: sw.clone(),
-            });
-        }
-        if !eps.is_finite() || eps < 0.0 {
-            return Err(AxiomError::InvalidArgument(format!(
-                "Tape::rmsnorm eps must be finite and >= 0, got {eps}"
-            )));
-        }
-        let cols = sw[0];
-        let mut out = vec![0.0f32; self.nodes[x.0].data.len()];
-        for (xr, or) in self.nodes[x.0].data.chunks(cols).zip(out.chunks_mut(cols)) {
-            rmsnorm_f32(xr, &self.nodes[w.0].data, or, eps);
-        }
+        let (sx, cols, out) = {
+            let nx = self.get_node(x)?;
+            let nw = self.get_node(w)?;
+            let sx = nx.shape.clone();
+            let sw = &nw.shape;
+            if sx.is_empty() || sw.len() != 1 || sw[0] == 0 || sx.last() != Some(&sw[0]) {
+                return Err(AxiomError::ShapeMismatch {
+                    expected: vec![*sx.last().unwrap_or(&0)],
+                    actual: sw.clone(),
+                });
+            }
+            if !eps.is_finite() || eps <= 0.0 {
+                return Err(AxiomError::InvalidArgument(format!(
+                    "Tape::rmsnorm eps must be finite and > 0, got {eps}"
+                )));
+            }
+            let cols = sw[0];
+            let mut out = vec![0.0f32; nx.data.len()];
+            for (xr, or) in nx.data.chunks(cols).zip(out.chunks_mut(cols)) {
+                rmsnorm_f32(xr, &nw.data, or, eps);
+            }
+            (sx, cols, out)
+        };
         let id = VarId(self.nodes.len());
         self.nodes.push(TapeNode {
             data: out,
@@ -361,19 +395,24 @@ impl Tape {
     }
 
     pub fn swiglu(&mut self, gate: VarId, up: VarId) -> AxiomResult<VarId> {
-        let sg = self.nodes[gate.0].shape.clone();
-        if sg != self.nodes[up.0].shape {
-            return Err(AxiomError::ShapeMismatch {
-                expected: sg,
-                actual: self.nodes[up.0].shape.clone(),
-            });
-        }
-        let out: Vec<f32> = self.nodes[gate.0]
-            .data
-            .iter()
-            .zip(self.nodes[up.0].data.iter())
-            .map(|(&g, &u)| (g / (1.0 + (-g).exp())) * u)
-            .collect();
+        let (sg, out) = {
+            let ng = self.get_node(gate)?;
+            let nu = self.get_node(up)?;
+            let sg = ng.shape.clone();
+            if sg != nu.shape {
+                return Err(AxiomError::ShapeMismatch {
+                    expected: sg,
+                    actual: nu.shape.clone(),
+                });
+            }
+            let out: Vec<f32> = ng
+                .data
+                .iter()
+                .zip(nu.data.iter())
+                .map(|(&g, &u)| (g / (1.0 + (-g).exp())) * u)
+                .collect();
+            (sg, out)
+        };
         let id = VarId(self.nodes.len());
         self.nodes.push(TapeNode {
             data: out,
@@ -385,24 +424,28 @@ impl Tape {
 
     /// Token embedding lookup `[vocab, dim]` -> `[seq_len, dim]`.
     pub fn embedding(&mut self, table: VarId, indices: &[usize]) -> AxiomResult<VarId> {
-        let st = &self.nodes[table.0].shape;
-        if st.len() != 2 {
-            return Err(AxiomError::InvalidRank {
-                expected: 2,
-                actual: st.len(),
-            });
-        }
-        let (vocab, dim) = (st[0], st[1]);
-        let total = checked_numel(&[indices.len(), dim])?;
-        let mut out = Vec::with_capacity(total);
-        for &tok in indices {
-            if tok >= vocab {
-                return Err(AxiomError::InvalidArgument(format!(
-                    "token id {tok} >= vocab {vocab}"
-                )));
+        let (dim, out) = {
+            let nt = self.get_node(table)?;
+            let st = &nt.shape;
+            if st.len() != 2 {
+                return Err(AxiomError::InvalidRank {
+                    expected: 2,
+                    actual: st.len(),
+                });
             }
-            out.extend_from_slice(&self.nodes[table.0].data[tok * dim..(tok + 1) * dim]);
-        }
+            let (vocab, dim) = (st[0], st[1]);
+            let total = checked_numel(&[indices.len(), dim])?;
+            let mut out = Vec::with_capacity(total);
+            for &tok in indices {
+                if tok >= vocab {
+                    return Err(AxiomError::InvalidArgument(format!(
+                        "token id {tok} >= vocab {vocab}"
+                    )));
+                }
+                out.extend_from_slice(&nt.data[tok * dim..(tok + 1) * dim]);
+            }
+            (dim, out)
+        };
         let id = VarId(self.nodes.len());
         self.nodes.push(TapeNode {
             data: out,
@@ -427,63 +470,67 @@ impl Tape {
         head_dim: usize,
         start_pos: usize,
     ) -> AxiomResult<VarId> {
-        let sx = &self.nodes[x.0].shape;
-        if sx.len() != 2 {
-            return Err(AxiomError::InvalidRank {
-                expected: 2,
-                actual: sx.len(),
-            });
-        }
-        if n_heads == 0 || head_dim == 0 || !head_dim.is_multiple_of(2) {
-            return Err(AxiomError::InvalidArgument(format!(
-                "Tape::rope requires n_heads > 0 and non-zero even head_dim (got n_heads={n_heads}, head_dim={head_dim})"
-            )));
-        }
-        let total_dim = n_heads
-            .checked_mul(head_dim)
-            .ok_or_else(|| AxiomError::InvalidArgument("rope dim overflow".to_string()))?;
-        if sx[1] != total_dim {
-            return Err(AxiomError::ShapeMismatch {
-                expected: vec![sx[0], total_dim],
-                actual: sx.clone(),
-            });
-        }
-        let seq_len = sx[0];
-        let half = head_dim / 2;
-        let end_pos = start_pos
-            .checked_add(seq_len)
-            .ok_or_else(|| AxiomError::InvalidArgument("rope pos overflow".to_string()))?;
-        let needed = end_pos
-            .checked_mul(half)
-            .ok_or_else(|| AxiomError::InvalidArgument("rope table overflow".to_string()))?;
-        if cos_table.len() < needed || sin_table.len() < needed {
-            return Err(AxiomError::InvalidArgument(format!(
-                "Tape::rope cos/sin table length ({}/{}) < required {needed} for end_pos={end_pos}, half={half}",
-                cos_table.len(),
-                sin_table.len()
-            )));
-        }
+        let (seq_len, total_dim, cos_slice, sin_slice, out) = {
+            let nx = self.get_node(x)?;
+            let sx = &nx.shape;
+            if sx.len() != 2 {
+                return Err(AxiomError::InvalidRank {
+                    expected: 2,
+                    actual: sx.len(),
+                });
+            }
+            if n_heads == 0 || head_dim == 0 || !head_dim.is_multiple_of(2) {
+                return Err(AxiomError::InvalidArgument(format!(
+                    "Tape::rope requires n_heads > 0 and non-zero even head_dim (got n_heads={n_heads}, head_dim={head_dim})"
+                )));
+            }
+            let total_dim = n_heads
+                .checked_mul(head_dim)
+                .ok_or_else(|| AxiomError::InvalidArgument("rope dim overflow".to_string()))?;
+            if sx[1] != total_dim {
+                return Err(AxiomError::ShapeMismatch {
+                    expected: vec![sx[0], total_dim],
+                    actual: sx.clone(),
+                });
+            }
+            let seq_len = sx[0];
+            let half = head_dim / 2;
+            let end_pos = start_pos
+                .checked_add(seq_len)
+                .ok_or_else(|| AxiomError::InvalidArgument("rope pos overflow".to_string()))?;
+            let needed = end_pos
+                .checked_mul(half)
+                .ok_or_else(|| AxiomError::InvalidArgument("rope table overflow".to_string()))?;
+            if cos_table.len() < needed || sin_table.len() < needed {
+                return Err(AxiomError::InvalidArgument(format!(
+                    "Tape::rope cos/sin table length ({}/{}) < required {needed} for end_pos={end_pos}, half={half}",
+                    cos_table.len(),
+                    sin_table.len()
+                )));
+            }
 
-        let start_off = start_pos * half;
-        let cos_slice = cos_table[start_off..needed].to_vec();
-        let sin_slice = sin_table[start_off..needed].to_vec();
+            let start_off = start_pos * half;
+            let cos_slice = cos_table[start_off..needed].to_vec();
+            let sin_slice = sin_table[start_off..needed].to_vec();
 
-        let xd = &self.nodes[x.0].data;
-        let mut out = vec![0.0f32; xd.len()];
-        for t in 0..seq_len {
-            let cs_off = t * half;
-            for h in 0..n_heads {
-                let base = t * total_dim + h * head_dim;
-                for i in 0..half {
-                    let x0 = xd[base + 2 * i];
-                    let x1 = xd[base + 2 * i + 1];
-                    let c = cos_slice[cs_off + i];
-                    let s = sin_slice[cs_off + i];
-                    out[base + 2 * i] = x0 * c - x1 * s;
-                    out[base + 2 * i + 1] = x0 * s + x1 * c;
+            let xd = &nx.data;
+            let mut out = vec![0.0f32; xd.len()];
+            for t in 0..seq_len {
+                let cs_off = t * half;
+                for h in 0..n_heads {
+                    let base = t * total_dim + h * head_dim;
+                    for i in 0..half {
+                        let x0 = xd[base + 2 * i];
+                        let x1 = xd[base + 2 * i + 1];
+                        let c = cos_slice[cs_off + i];
+                        let s = sin_slice[cs_off + i];
+                        out[base + 2 * i] = x0 * c - x1 * s;
+                        out[base + 2 * i + 1] = x0 * s + x1 * c;
+                    }
                 }
             }
-        }
+            (seq_len, total_dim, cos_slice, sin_slice, out)
+        };
 
         let id = VarId(self.nodes.len());
         self.nodes.push(TapeNode {
@@ -503,25 +550,29 @@ impl Tape {
 
     /// Differentiable column slice `x[:, col_start..col_end]` on a 2D `[rows, cols]` variable.
     pub fn slice_cols(&mut self, x: VarId, col_start: usize, col_end: usize) -> AxiomResult<VarId> {
-        let sx = &self.nodes[x.0].shape;
-        if sx.len() != 2 {
-            return Err(AxiomError::InvalidRank {
-                expected: 2,
-                actual: sx.len(),
-            });
-        }
-        let (rows, in_cols) = (sx[0], sx[1]);
-        if col_start > col_end || col_end > in_cols {
-            return Err(AxiomError::InvalidArgument(format!(
-                "Tape::slice_cols [{col_start}..{col_end}) out of bounds for cols={in_cols}"
-            )));
-        }
-        let out_cols = col_end - col_start;
-        let mut out = Vec::with_capacity(rows * out_cols);
-        for r in 0..rows {
-            let base = r * in_cols;
-            out.extend_from_slice(&self.nodes[x.0].data[base + col_start..base + col_end]);
-        }
+        let (rows, in_cols, out_cols, out) = {
+            let nx = self.get_node(x)?;
+            let sx = &nx.shape;
+            if sx.len() != 2 {
+                return Err(AxiomError::InvalidRank {
+                    expected: 2,
+                    actual: sx.len(),
+                });
+            }
+            let (rows, in_cols) = (sx[0], sx[1]);
+            if col_start > col_end || col_end > in_cols {
+                return Err(AxiomError::InvalidArgument(format!(
+                    "Tape::slice_cols [{col_start}..{col_end}) out of bounds for cols={in_cols}"
+                )));
+            }
+            let out_cols = col_end - col_start;
+            let mut out = Vec::with_capacity(rows * out_cols);
+            for r in 0..rows {
+                let base = r * in_cols;
+                out.extend_from_slice(&nx.data[base + col_start..base + col_end]);
+            }
+            (rows, in_cols, out_cols, out)
+        };
         let id = VarId(self.nodes.len());
         self.nodes.push(TapeNode {
             data: out,
@@ -539,24 +590,29 @@ impl Tape {
 
     /// Differentiable column concatenation `[a | b]` on two 2D `[rows, cols_a]` and `[rows, cols_b]` variables.
     pub fn concat_cols(&mut self, a: VarId, b: VarId) -> AxiomResult<VarId> {
-        let sa = &self.nodes[a.0].shape;
-        let sb = &self.nodes[b.0].shape;
-        if sa.len() != 2 || sb.len() != 2 || sa[0] != sb[0] {
-            return Err(AxiomError::ShapeMismatch {
-                expected: sa.clone(),
-                actual: sb.clone(),
-            });
-        }
-        let (rows, cols_a, cols_b) = (sa[0], sa[1], sb[1]);
-        let out_cols = cols_a
-            .checked_add(cols_b)
-            .ok_or_else(|| AxiomError::InvalidArgument("concat_cols overflow".to_string()))?;
-        let total = checked_numel(&[rows, out_cols])?;
-        let mut out = Vec::with_capacity(total);
-        for r in 0..rows {
-            out.extend_from_slice(&self.nodes[a.0].data[r * cols_a..(r + 1) * cols_a]);
-            out.extend_from_slice(&self.nodes[b.0].data[r * cols_b..(r + 1) * cols_b]);
-        }
+        let (rows, cols_a, cols_b, out_cols, out) = {
+            let na = self.get_node(a)?;
+            let nb = self.get_node(b)?;
+            let sa = &na.shape;
+            let sb = &nb.shape;
+            if sa.len() != 2 || sb.len() != 2 || sa[0] != sb[0] {
+                return Err(AxiomError::ShapeMismatch {
+                    expected: sa.clone(),
+                    actual: sb.clone(),
+                });
+            }
+            let (rows, cols_a, cols_b) = (sa[0], sa[1], sb[1]);
+            let out_cols = cols_a
+                .checked_add(cols_b)
+                .ok_or_else(|| AxiomError::InvalidArgument("concat_cols overflow".to_string()))?;
+            let total = checked_numel(&[rows, out_cols])?;
+            let mut out = Vec::with_capacity(total);
+            for r in 0..rows {
+                out.extend_from_slice(&na.data[r * cols_a..(r + 1) * cols_a]);
+                out.extend_from_slice(&nb.data[r * cols_b..(r + 1) * cols_b]);
+            }
+            (rows, cols_a, cols_b, out_cols, out)
+        };
         let id = VarId(self.nodes.len());
         self.nodes.push(TapeNode {
             data: out,
@@ -583,85 +639,91 @@ impl Tape {
         n_kv_heads: usize,
         head_dim: usize,
     ) -> AxiomResult<VarId> {
-        if n_heads == 0 || n_kv_heads == 0 || head_dim == 0 || !n_heads.is_multiple_of(n_kv_heads) {
-            return Err(AxiomError::InvalidArgument(format!(
-                "invalid GQA head geometry: n_heads={n_heads}, n_kv_heads={n_kv_heads}, head_dim={head_dim}"
-            )));
-        }
-        let sq = &self.nodes[q.0].shape;
-        let sk = &self.nodes[k.0].shape;
-        let sv = &self.nodes[v.0].shape;
-        if sq.len() != 2 || sk.len() != 2 || sv.len() != 2 {
-            return Err(AxiomError::InvalidRank {
-                expected: 2,
-                actual: sq.len(),
-            });
-        }
-        let seq_len = sq[0];
-        let q_dim = n_heads
-            .checked_mul(head_dim)
-            .ok_or_else(|| AxiomError::InvalidArgument("q_dim overflow".to_string()))?;
-        let kv_dim = n_kv_heads
-            .checked_mul(head_dim)
-            .ok_or_else(|| AxiomError::InvalidArgument("kv_dim overflow".to_string()))?;
-        if sq[1] != q_dim {
-            return Err(AxiomError::ShapeMismatch {
-                expected: vec![seq_len, q_dim],
-                actual: sq.clone(),
-            });
-        }
-        if sk.as_slice() != [seq_len, kv_dim] {
-            return Err(AxiomError::ShapeMismatch {
-                expected: vec![seq_len, kv_dim],
-                actual: sk.clone(),
-            });
-        }
-        if sv.as_slice() != [seq_len, kv_dim] {
-            return Err(AxiomError::ShapeMismatch {
-                expected: vec![seq_len, kv_dim],
-                actual: sv.clone(),
-            });
-        }
+        let (seq_len, q_dim, probs, out) = {
+            let nq = self.get_node(q)?;
+            let nk = self.get_node(k)?;
+            let nv = self.get_node(v)?;
+            if n_heads == 0 || n_kv_heads == 0 || head_dim == 0 || !n_heads.is_multiple_of(n_kv_heads) {
+                return Err(AxiomError::InvalidArgument(format!(
+                    "invalid GQA head geometry: n_heads={n_heads}, n_kv_heads={n_kv_heads}, head_dim={head_dim}"
+                )));
+            }
+            let sq = &nq.shape;
+            let sk = &nk.shape;
+            let sv = &nv.shape;
+            if sq.len() != 2 || sk.len() != 2 || sv.len() != 2 {
+                return Err(AxiomError::InvalidRank {
+                    expected: 2,
+                    actual: sq.len(),
+                });
+            }
+            let seq_len = sq[0];
+            let q_dim = n_heads
+                .checked_mul(head_dim)
+                .ok_or_else(|| AxiomError::InvalidArgument("q_dim overflow".to_string()))?;
+            let kv_dim = n_kv_heads
+                .checked_mul(head_dim)
+                .ok_or_else(|| AxiomError::InvalidArgument("kv_dim overflow".to_string()))?;
+            if sq[1] != q_dim {
+                return Err(AxiomError::ShapeMismatch {
+                    expected: vec![seq_len, q_dim],
+                    actual: sq.clone(),
+                });
+            }
+            if sk.as_slice() != [seq_len, kv_dim] {
+                return Err(AxiomError::ShapeMismatch {
+                    expected: vec![seq_len, kv_dim],
+                    actual: sk.clone(),
+                });
+            }
+            if sv.as_slice() != [seq_len, kv_dim] {
+                return Err(AxiomError::ShapeMismatch {
+                    expected: vec![seq_len, kv_dim],
+                    actual: sv.clone(),
+                });
+            }
 
-        let group_size = n_heads / n_kv_heads;
-        let scale = 1.0 / (head_dim as f32).sqrt();
+            let group_size = n_heads / n_kv_heads;
+            let scale = 1.0 / (head_dim as f32).sqrt();
 
-        let qd = &self.nodes[q.0].data;
-        let kd = &self.nodes[k.0].data;
-        let vd = &self.nodes[v.0].data;
+            let qd = &nq.data;
+            let kd = &nk.data;
+            let vd = &nv.data;
 
-        let prob_len = checked_numel(&[n_heads, seq_len, seq_len])?;
-        let out_len = checked_numel(&[seq_len, q_dim])?;
-        let mut probs = vec![0.0f32; prob_len];
-        let mut out = vec![0.0f32; out_len];
+            let prob_len = checked_numel(&[n_heads, seq_len, seq_len])?;
+            let out_len = checked_numel(&[seq_len, q_dim])?;
+            let mut probs = vec![0.0f32; prob_len];
+            let mut out = vec![0.0f32; out_len];
 
-        for h in 0..n_heads {
-            let kvh = h / group_size;
-            let mut row_scores = vec![f32::NEG_INFINITY; seq_len];
-            for i in 0..seq_len {
-                row_scores.fill(f32::NEG_INFINITY);
-                let q_off = i * q_dim + h * head_dim;
-                for (j, score_slot) in row_scores.iter_mut().enumerate().take(i + 1) {
-                    let k_off = j * kv_dim + kvh * head_dim;
-                    let mut dot = 0.0f32;
-                    for d in 0..head_dim {
-                        dot = qd[q_off + d].mul_add(kd[k_off + d], dot);
+            for h in 0..n_heads {
+                let kvh = h / group_size;
+                let mut row_scores = vec![f32::NEG_INFINITY; seq_len];
+                for i in 0..seq_len {
+                    row_scores.fill(f32::NEG_INFINITY);
+                    let q_off = i * q_dim + h * head_dim;
+                    for (j, score_slot) in row_scores.iter_mut().enumerate().take(i + 1) {
+                        let k_off = j * kv_dim + kvh * head_dim;
+                        let mut dot = 0.0f32;
+                        for d in 0..head_dim {
+                            dot = qd[q_off + d].mul_add(kd[k_off + d], dot);
+                        }
+                        *score_slot = dot * scale;
                     }
-                    *score_slot = dot * scale;
-                }
-                let p_off = (h * seq_len + i) * seq_len;
-                softmax_row_f32(&row_scores, &mut probs[p_off..p_off + seq_len]);
+                    let p_off = (h * seq_len + i) * seq_len;
+                    softmax_row_f32(&row_scores, &mut probs[p_off..p_off + seq_len]);
 
-                let o_off = i * q_dim + h * head_dim;
-                for j in 0..=i {
-                    let p = probs[p_off + j];
-                    let v_off = j * kv_dim + kvh * head_dim;
-                    for d in 0..head_dim {
-                        out[o_off + d] = p.mul_add(vd[v_off + d], out[o_off + d]);
+                    let o_off = i * q_dim + h * head_dim;
+                    for j in 0..=i {
+                        let p = probs[p_off + j];
+                        let v_off = j * kv_dim + kvh * head_dim;
+                        for d in 0..head_dim {
+                            out[o_off + d] = p.mul_add(vd[v_off + d], out[o_off + d]);
+                        }
                     }
                 }
             }
-        }
+            (seq_len, q_dim, probs, out)
+        };
 
         let id = VarId(self.nodes.len());
         self.nodes.push(TapeNode {
@@ -684,38 +746,42 @@ impl Tape {
     /// Numerically exact LogSumExp Cross-Entropy loss over `[T, vocab]` logits and `targets[T]`
     /// (zero forward-backward derivative clamping mismatch).
     pub fn cross_entropy(&mut self, logits: VarId, targets: &[usize]) -> AxiomResult<VarId> {
-        let sl = &self.nodes[logits.0].shape;
-        if sl.len() != 2 || sl[0] != targets.len() {
-            return Err(AxiomError::ShapeMismatch {
-                expected: vec![targets.len(), *sl.get(1).unwrap_or(&0)],
-                actual: sl.clone(),
-            });
-        }
-        let (t, vocab) = (sl[0], sl[1]);
-        if t == 0 || vocab == 0 {
-            return Err(AxiomError::InvalidArgument(
-                "Tape::cross_entropy requires non-empty batch/sequence and vocab > 0".to_string(),
-            ));
-        }
-        let mut probs = vec![0.0f32; t * vocab];
-        let mut loss_sum = 0.0f64;
-        for (i, &tgt) in targets.iter().enumerate() {
-            if tgt >= vocab {
-                return Err(AxiomError::InvalidArgument(format!(
-                    "target {tgt} >= vocab {vocab}"
-                )));
+        let (vocab, probs, mean_loss) = {
+            let nl = self.get_node(logits)?;
+            let sl = &nl.shape;
+            if sl.len() != 2 || sl[0] != targets.len() {
+                return Err(AxiomError::ShapeMismatch {
+                    expected: vec![targets.len(), *sl.get(1).unwrap_or(&0)],
+                    actual: sl.clone(),
+                });
             }
-            let row = &self.nodes[logits.0].data[i * vocab..(i + 1) * vocab];
-            let p_row = &mut probs[i * vocab..(i + 1) * vocab];
-            softmax_row_f32(row, p_row);
-            let mut acc = OnlineSoftmaxAcc::new();
-            for &v in row {
-                acc.update(v);
+            let (t, vocab) = (sl[0], sl[1]);
+            if t == 0 || vocab == 0 {
+                return Err(AxiomError::InvalidArgument(
+                    "Tape::cross_entropy requires non-empty batch/sequence and vocab > 0".to_string(),
+                ));
             }
-            let lse = acc.log_sum_exp() as f64;
-            loss_sum += lse - (row[tgt] as f64);
-        }
-        let mean_loss = (loss_sum / (t as f64)) as f32;
+            let mut probs = vec![0.0f32; t * vocab];
+            let mut loss_sum = 0.0f64;
+            for (i, &tgt) in targets.iter().enumerate() {
+                if tgt >= vocab {
+                    return Err(AxiomError::InvalidArgument(format!(
+                        "target {tgt} >= vocab {vocab}"
+                    )));
+                }
+                let row = &nl.data[i * vocab..(i + 1) * vocab];
+                let p_row = &mut probs[i * vocab..(i + 1) * vocab];
+                softmax_row_f32(row, p_row);
+                let mut acc = OnlineSoftmaxAcc::new();
+                for &v in row {
+                    acc.update(v);
+                }
+                let lse = acc.log_sum_exp() as f64;
+                loss_sum += lse - (row[tgt] as f64);
+            }
+            let mean_loss = (loss_sum / (t as f64)) as f32;
+            (vocab, probs, mean_loss)
+        };
         let id = VarId(self.nodes.len());
         self.nodes.push(TapeNode {
             data: vec![mean_loss],
@@ -732,21 +798,25 @@ impl Tape {
 
     /// Mean Squared Error loss `mean((pred - target)^2)` against a target slice.
     pub fn mse_loss(&mut self, pred: VarId, target: &[f32]) -> AxiomResult<VarId> {
-        let pd = &self.nodes[pred.0].data;
-        if pd.len() != target.len() || pd.is_empty() {
-            return Err(AxiomError::ShapeMismatch {
-                expected: vec![pd.len()],
-                actual: vec![target.len()],
-            });
-        }
-        let mut diff = Vec::with_capacity(pd.len());
-        let mut sq_sum = 0.0f64;
-        for (&p, &t) in pd.iter().zip(target.iter()) {
-            let d = p - t;
-            diff.push(d);
-            sq_sum += (d as f64) * (d as f64);
-        }
-        let loss = (sq_sum / (pd.len() as f64)) as f32;
+        let (diff, loss) = {
+            let np = self.get_node(pred)?;
+            let pd = &np.data;
+            if pd.len() != target.len() || pd.is_empty() {
+                return Err(AxiomError::ShapeMismatch {
+                    expected: vec![pd.len()],
+                    actual: vec![target.len()],
+                });
+            }
+            let mut diff = Vec::with_capacity(pd.len());
+            let mut sq_sum = 0.0f64;
+            for (&p, &t) in pd.iter().zip(target.iter()) {
+                let d = p - t;
+                diff.push(d);
+                sq_sum += (d as f64) * (d as f64);
+            }
+            let loss = (sq_sum / (pd.len() as f64)) as f32;
+            (diff, loss)
+        };
         let id = VarId(self.nodes.len());
         self.nodes.push(TapeNode {
             data: vec![loss],
@@ -1114,5 +1184,88 @@ mod tests {
         let q = tape.leaf_vec(vec![0.1; 8], vec![2, 4]);
         assert!(tape.causal_gqa_attention(q, q, q, 2, 0, 2).is_err());
         assert!(tape.causal_gqa_attention(q, q, q, 3, 2, 2).is_err());
+    }
+
+    #[test]
+    fn adversarial_out_of_bounds_var_id_and_zero_eps_rmsnorm_return_err() {
+        let mut tape = Tape::new();
+        let x = tape.leaf_vec(vec![0.0; 4], vec![1, 4]);
+        let w = tape.leaf_vec(vec![1.0; 4], vec![4]);
+        let oob = VarId(999);
+
+        assert!(matches!(
+            tape.tensor(oob),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.add(x, oob),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.sub(oob, x),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.mul(x, oob),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.matmul(x, oob),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.rmsnorm(oob, w, 1e-5),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.swiglu(x, oob),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.embedding(oob, &[0]),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.rope(oob, &[1.0, 1.0], &[0.0, 0.0], 1, 4, 0),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.slice_cols(oob, 0, 2),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.concat_cols(x, oob),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.causal_gqa_attention(oob, x, x, 1, 1, 4),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.cross_entropy(oob, &[0]),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.mse_loss(oob, &[0.0; 4]),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+
+        // [II-M12] eps == 0.0, negative eps, and NaN/Inf eps must be rejected in Tape::rmsnorm
+        assert!(matches!(
+            tape.rmsnorm(x, w, 0.0),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.rmsnorm(x, w, -1e-5),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.rmsnorm(x, w, f32::NAN),
+            Err(AxiomError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            tape.rmsnorm(x, w, f32::INFINITY),
+            Err(AxiomError::InvalidArgument(_))
+        ));
     }
 }

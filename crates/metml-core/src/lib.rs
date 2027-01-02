@@ -10,6 +10,7 @@
 //! - Mutability & Mixed-Precision policy guards
 
 pub mod algorithms;
+pub mod combinatorics_algebra;
 pub mod dtype;
 pub mod geom_crypto;
 pub mod heuristics;
@@ -24,6 +25,7 @@ pub use algorithms::{
     knapsack_01_dp, kruskal_mst, levenshtein_edit_distance, reservoir_sample_vitter, tarjan_scc,
     topological_sort_kahn, welch_psd_f64, CountMinSketch, DisjointSet, HuffmanOutcome, MstOutcome,
 };
+pub use combinatorics_algebra::*;
 pub use dtype::{
     bf16_to_f32, f16_to_f32, f32_to_bf16, f32_to_f16, f32_to_fp8_e4m3, f32_to_fp8_e5m2,
     fp8_e4m3_to_f32, fp8_e5m2_to_f32, BitPackedTernary, DType, MxFp4Block, Nf4Block,

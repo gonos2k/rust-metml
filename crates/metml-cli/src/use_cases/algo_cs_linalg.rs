@@ -24,13 +24,7 @@ const CAT20: &str = "20. 수치선형대수·크릴로프·볼록최적화·최�
 
 #[inline]
 fn max_nan(iter: impl IntoIterator<Item = f64>) -> f64 {
-    iter.into_iter().fold(0.0_f64, |acc, x| {
-        if acc.is_nan() || x.is_nan() {
-            f64::NAN
-        } else {
-            acc.max(x)
-        }
-    })
+    super::max_nan_f64(iter)
 }
 
 pub fn run_p201_to_p235() -> Vec<UseCaseResult> {

@@ -16,9 +16,11 @@
 
 use crate::linalg::{cholesky_solve_f64, jacobi_symmetric_eigen_f64, lu_solve_f64};
 use crate::sparse::CsrMatrix;
+use core::cmp::Ordering;
 use core::f64::consts::PI;
 use metml_core::philox::Philox4x32;
 use metml_core::{AxiomError, AxiomResult, NeumaierSum};
+use std::collections::BinaryHeap;
 
 #[inline]
 fn inv_arg(msg: &str) -> AxiomError {
@@ -110,7 +112,7 @@ fn matmul_checked(
     Ok(c)
 }
 
-/// Solve an `n x n` tridiagonal system in $O(n)$ time via Thomas elimination with scale-relative pivot guards.
+/// Solve an `n x n` tridiagonal system in $O(n)$ time via Thomas elimination with local row-scale pivot guards.
 /// `sub` and `sup` have length `n - 1`; `diag` and `rhs` have length `n`.
 fn solve_tridiagonal(
     sub: &[f64],
@@ -128,22 +130,13 @@ fn solve_tridiagonal(
     ensure_finite(sup, ctx)?;
     ensure_finite(rhs, ctx)?;
 
-    let scale = diag
-        .iter()
-        .chain(sub.iter())
-        .chain(sup.iter())
-        .map(|v| v.abs())
-        .fold(0.0_f64, f64::max);
-    if !scale.is_finite() || scale <= 0.0 {
-        return Err(inv_arg("solve_tridiagonal singular zero matrix"));
-    }
-    let piv_thresh = 1e-14 * scale;
-
     let mut c_prime = vec![0.0_f64; n.saturating_sub(1)];
     let mut d_prime = vec![0.0_f64; n];
 
     let b0 = diag[0];
-    if !b0.is_finite() || b0.abs() < piv_thresh {
+    let sup_0 = if n > 1 { sup[0].abs() } else { 0.0 };
+    let row_scale_0 = b0.abs().max(sup_0);
+    if !b0.is_finite() || row_scale_0 == 0.0 || b0.abs() < 1e-14 * row_scale_0 {
         return Err(inv_arg("solve_tridiagonal singular or near-singular pivot"));
     }
     if n > 1 {
@@ -154,8 +147,11 @@ fn solve_tridiagonal(
     ensure_scalar_finite(d_prime[0], ctx)?;
 
     for i in 1..n {
+        let sub_i = sub[i - 1].abs();
+        let sup_i = if i + 1 < n { sup[i].abs() } else { 0.0 };
+        let row_scale_i = diag[i].abs().max(sub_i).max(sup_i);
         let denom = diag[i] - sub[i - 1] * c_prime[i - 1];
-        if !denom.is_finite() || denom.abs() < piv_thresh {
+        if !denom.is_finite() || row_scale_i == 0.0 || denom.abs() < 1e-14 * row_scale_i {
             return Err(inv_arg("solve_tridiagonal singular or near-singular pivot"));
         }
         if i + 1 < n {
@@ -392,9 +388,10 @@ fn scale_pow2_neg(x: f64, mut s: usize) -> f64 {
 }
 
 /// Higham (2005) scaling-and-squaring order-6 (`[6/6]`) Padé matrix exponential $\exp(A)$:
-/// chooses $s = \max(0, \lceil \log_2(\|A\|_\infty / 0.5) \rceil)$, scales $B = A / 2^s$,
-/// forms $U, V$ with exact `[6/6]` Padé coefficients, solves $(V - U) R = (V + U)$ via
-/// [`lu_solve_f64`], and squares $R$ $s$ times.
+/// chooses $s = \max(0, \lceil \log_2(\|A\|_\infty) + 1 \rceil)$, scales $B = A / 2^s$,
+/// forms $U, V$ with exact `[6/6]` Padé coefficients, solves $(V - U) E = 2 U$ directly for the
+/// identity-free perturbation $E = \exp(B) - I$ via [`lu_solve_f64`], runs `s.saturating_sub(10)`
+/// perturbation squarings $E \leftarrow 2 E + E^2$, forms $R = I + E$, and runs `s.min(10)` squarings.
 pub fn pade_matrix_exp_f64(n: usize, a: &[f64]) -> AxiomResult<Vec<f64>> {
     let nn = checked_mat_len(n, n)?;
     if n == 0 || a.len() != nn {
@@ -402,32 +399,41 @@ pub fn pade_matrix_exp_f64(n: usize, a: &[f64]) -> AxiomResult<Vec<f64>> {
     }
     ensure_finite(a, "pade_matrix_exp_f64 A")?;
 
-    let mut norm_inf = 0.0_f64;
-    for i in 0..n {
-        let mut row_sum = 0.0_f64;
-        for j in 0..n {
-            row_sum += a[i * n + j].abs();
-        }
-        if !row_sum.is_finite() {
-            return Err(non_finite(i * n, "pade_matrix_exp_f64 infinity norm overflow"));
-        }
-        if row_sum > norm_inf {
-            norm_inf = row_sum;
-        }
-    }
-
-    let s: usize = if norm_inf <= 0.5 {
+    let a_max = a.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let s: usize = if a_max == 0.0 {
         0
     } else {
-        let ratio = norm_inf / 0.5;
-        if !ratio.is_finite() {
-            return Err(non_finite(0, "pade_matrix_exp_f64 scaling overflow"));
+        let mut norm_inf = 0.0_f64;
+        let mut row_overflowed = false;
+        for i in 0..n {
+            let mut row_sum = 0.0_f64;
+            for j in 0..n {
+                row_sum += a[i * n + j].abs();
+            }
+            if !row_sum.is_finite() {
+                row_overflowed = true;
+                break;
+            }
+            if row_sum > norm_inf {
+                norm_inf = row_sum;
+            }
         }
-        let s_ceil = ratio.log2().ceil();
-        if !s_ceil.is_finite() || s_ceil < 0.0 {
-            0
+        if !row_overflowed {
+            if norm_inf <= 0.5 {
+                0
+            } else {
+                (norm_inf.log2() + 1.0).ceil().max(0.0) as usize
+            }
         } else {
-            s_ceil as usize
+            let mut scaled_inf = 0.0_f64;
+            for i in 0..n {
+                let mut rs = 0.0_f64;
+                for j in 0..n {
+                    rs += a[i * n + j].abs() / a_max;
+                }
+                scaled_inf = scaled_inf.max(rs);
+            }
+            (a_max.log2() + scaled_inf.log2() + 1.0).ceil().max(0.0) as usize
         }
     };
 
@@ -462,12 +468,12 @@ pub fn pade_matrix_exp_f64(n: usize, a: &[f64]) -> AxiomResult<Vec<f64>> {
     let mut rhs = vec![0.0_f64; nn];
     for idx in 0..nn {
         lhs[idx] = v_even[idx] - u_odd[idx];
-        rhs[idx] = v_even[idx] + u_odd[idx];
+        rhs[idx] = 2.0 * u_odd[idx];
     }
     ensure_finite(&lhs, "pade_matrix_exp_f64 V - U")?;
-    ensure_finite(&rhs, "pade_matrix_exp_f64 V + U")?;
+    ensure_finite(&rhs, "pade_matrix_exp_f64 2 U")?;
 
-    let mut r_mat = vec![0.0_f64; nn];
+    let mut e_mat = vec![0.0_f64; nn];
     let mut rhs_col = vec![0.0_f64; n];
     for col in 0..n {
         for row in 0..n {
@@ -475,11 +481,26 @@ pub fn pade_matrix_exp_f64(n: usize, a: &[f64]) -> AxiomResult<Vec<f64>> {
         }
         let (sol_col, _) = lu_solve_f64(n, &lhs, &rhs_col)?;
         for row in 0..n {
-            r_mat[row * n + col] = sol_col[row];
+            e_mat[row * n + col] = sol_col[row];
         }
     }
 
-    for _ in 0..s {
+    let pert_squarings = s.saturating_sub(2);
+    for _ in 0..pert_squarings {
+        let e2 = matmul_checked(n, n, n, &e_mat, &e_mat, "pade_matrix_exp_f64 E^2")?;
+        for idx in 0..nn {
+            e_mat[idx] = 2.0 * e_mat[idx] + e2[idx];
+        }
+        ensure_finite(&e_mat, "pade_matrix_exp_f64 perturbation squaring")?;
+    }
+
+    let mut r_mat = e_mat;
+    for i in 0..n {
+        r_mat[i * n + i] += 1.0;
+    }
+    ensure_finite(&r_mat, "pade_matrix_exp_f64 I + E")?;
+
+    for _ in 0..s.min(2) {
         r_mat = matmul_checked(n, n, n, &r_mat, &r_mat, "pade_matrix_exp_f64 squaring")?;
     }
     ensure_finite(&r_mat, "pade_matrix_exp_f64 output")?;
@@ -723,9 +744,35 @@ struct GkPanel {
     right: f64,
     val: f64,
     err: f64,
+    seq: usize,
 }
 
-fn eval_g7k15_panel(left: f64, right: f64, f: &impl Fn(f64) -> f64) -> AxiomResult<GkPanel> {
+impl PartialEq for GkPanel {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for GkPanel {}
+
+impl PartialOrd for GkPanel {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for GkPanel {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.err
+            .total_cmp(&other.err)
+            .then_with(|| other.seq.cmp(&self.seq))
+    }
+}
+
+fn eval_g7k15_panel(
+    left: f64,
+    right: f64,
+    seq: usize,
+    f: &impl Fn(f64) -> f64,
+) -> AxiomResult<GkPanel> {
     // Exact QUADPACK dqk15 nodes & weights on [-1, 1]
     const XGK: [f64; 8] = [
         0.991_455_371_120_812_6,
@@ -754,8 +801,10 @@ fn eval_g7k15_panel(left: f64, right: f64, f: &impl Fn(f64) -> f64) -> AxiomResu
         0.417_959_183_673_469_4,
     ];
 
-    let mid = left + 0.5 * (right - left);
-    let half = 0.5 * (right - left);
+    let lo = left.min(right);
+    let hi = left.max(right);
+    let mid = (0.5 * left + 0.5 * right).clamp(lo, hi);
+    let half = 0.5 * right - 0.5 * left;
     let f_mid = f(mid);
     if !f_mid.is_finite() {
         return Err(non_finite(7, "adaptive_gauss_kronrod_g7k15 integrand"));
@@ -789,10 +838,11 @@ fn eval_g7k15_panel(left: f64, right: f64, f: &impl Fn(f64) -> f64) -> AxiomResu
         right,
         val: i_k15,
         err,
+        seq,
     })
 }
 
-/// Iterative work-stack adaptive 7-point Gauss / 15-point Kronrod quadrature on $[a, b]$
+/// Iterative priority-queue adaptive 7-point Gauss / 15-point Kronrod quadrature on $[a, b]$
 /// (`tol > 0.0`, `max_subdivs >= 1`), returning `(integral, estimated_error)`.
 pub fn adaptive_gauss_kronrod_g7k15(
     a: f64,
@@ -818,54 +868,63 @@ pub fn adaptive_gauss_kronrod_g7k15(
         return Ok((0.0, 0.0));
     }
 
-    let first = eval_g7k15_panel(a, b, &f)?;
+    let mut next_seq = 0usize;
+    let first = eval_g7k15_panel(a, b, next_seq, &f)?;
+    next_seq += 1;
     let mut total_err = first.err;
-    let mut stack: Vec<GkPanel> = Vec::with_capacity(max_subdivs.min(1024) + 1);
-    stack.push(first);
+    let mut heap: BinaryHeap<GkPanel> = BinaryHeap::with_capacity(max_subdivs.min(1024) + 1);
+    heap.push(first);
 
     let mut subdivs = 0usize;
     while total_err > tol && subdivs < max_subdivs {
-        // Select and pop the subinterval with the largest estimated error
-        let mut worst_idx = 0usize;
-        let mut worst_err = stack[0].err;
-        for (idx, p) in stack.iter().enumerate().skip(1) {
-            if p.err > worst_err {
-                worst_err = p.err;
-                worst_idx = idx;
-            }
-        }
-        if worst_err == 0.0 {
+        let Some(panel) = heap.pop() else {
+            break;
+        };
+        if panel.err == 0.0 {
+            heap.push(panel);
             break;
         }
-        let panel = stack.swap_remove(worst_idx);
-        let mid = panel.left + 0.5 * (panel.right - panel.left);
+        let lo = panel.left.min(panel.right);
+        let hi = panel.left.max(panel.right);
+        let mid = (0.5 * panel.left + 0.5 * panel.right).clamp(lo, hi);
         if mid == panel.left || mid == panel.right {
-            stack.push(panel);
+            heap.push(panel);
             break;
         }
 
-        let left_p = eval_g7k15_panel(panel.left, mid, &f)?;
-        let right_p = eval_g7k15_panel(mid, panel.right, &f)?;
-        stack.push(left_p);
-        stack.push(right_p);
-        subdivs += 1;
-
-        let mut err_acc = NeumaierSum::new();
-        for p in &stack {
-            err_acc.push(p.err);
-        }
-        total_err = err_acc.finish();
+        let left_p = eval_g7k15_panel(panel.left, mid, next_seq, &f)?;
+        next_seq += 1;
+        let right_p = eval_g7k15_panel(mid, panel.right, next_seq, &f)?;
+        next_seq += 1;
+        total_err = (total_err - panel.err).max(0.0) + left_p.err + right_p.err;
         if !total_err.is_finite() {
             return Err(non_finite(
                 0,
                 "adaptive_gauss_kronrod_g7k15 error sum overflow",
             ));
         }
+        heap.push(left_p);
+        heap.push(right_p);
+        subdivs += 1;
+
+        if total_err <= tol && subdivs < max_subdivs {
+            let mut exact_err = NeumaierSum::new();
+            for p in &heap {
+                exact_err.push(p.err);
+            }
+            total_err = exact_err.finish();
+            if !total_err.is_finite() {
+                return Err(non_finite(
+                    0,
+                    "adaptive_gauss_kronrod_g7k15 error sum overflow",
+                ));
+            }
+        }
     }
 
     let mut val_acc = NeumaierSum::new();
     let mut err_acc = NeumaierSum::new();
-    for p in &stack {
+    for p in &heap {
         val_acc.push(p.val);
         err_acc.push(p.err);
     }
@@ -1009,7 +1068,7 @@ impl CubicNaturalSpline {
 
 /// Salzer second-form barycentric interpolation at Chebyshev-Gauss-Lobatto nodes
 /// $x_j = \cos(\pi j / N)$ ($j = 0..=N$) with weights $w_j = (-1)^j \delta_j$
-/// ($\delta_0 = \delta_N = 1/2$, else $1$).
+/// ($\delta_0 = \delta_N = 1/2$, else $1$) on $[-1, 1]$.
 pub fn barycentric_chebyshev_interp(values_at_cgl: &[f64], query_x: f64) -> AxiomResult<f64> {
     let m = values_at_cgl.len();
     if m < 2 {
@@ -1019,14 +1078,27 @@ pub fn barycentric_chebyshev_interp(values_at_cgl: &[f64], query_x: f64) -> Axio
     }
     ensure_finite(values_at_cgl, "barycentric_chebyshev_interp values")?;
     ensure_scalar_finite(query_x, "barycentric_chebyshev_interp query_x")?;
+    if !(-1.0..=1.0).contains(&query_x) {
+        return Err(inv_arg(
+            "barycentric_chebyshev_interp requires query_x in [-1.0, 1.0]",
+        ));
+    }
 
     let n_poly = m - 1;
     let nodes = cgl_nodes(n_poly);
 
     for (j, &xj) in nodes.iter().enumerate() {
-        if (query_x - xj).abs() <= 1e-14 {
+        if query_x == xj {
             return Ok(values_at_cgl[j]);
         }
+    }
+
+    let v_max = values_at_cgl
+        .iter()
+        .map(|v| v.abs())
+        .fold(0.0_f64, f64::max);
+    if v_max == 0.0 {
+        return Ok(0.0);
     }
 
     let mut num = NeumaierSum::new();
@@ -1038,7 +1110,7 @@ pub fn barycentric_chebyshev_interp(values_at_cgl: &[f64], query_x: f64) -> Axio
         if !kernel.is_finite() {
             return Ok(fj);
         }
-        num.push(kernel * fj);
+        num.push(kernel * (fj / v_max));
         den.push(kernel);
     }
 
@@ -1050,7 +1122,7 @@ pub fn barycentric_chebyshev_interp(values_at_cgl: &[f64], query_x: f64) -> Axio
             "barycentric_chebyshev_interp barycentric ratio overflow",
         ));
     }
-    let out = num_tot / den_tot;
+    let out = (num_tot / den_tot) * v_max;
     ensure_scalar_finite(out, "barycentric_chebyshev_interp output")?;
     Ok(out)
 }
@@ -1061,12 +1133,32 @@ pub fn barycentric_chebyshev_interp(values_at_cgl: &[f64], query_x: f64) -> Axio
 
 #[inline]
 fn apply_stencil5(win: &[f64], coeff: [f64; 5], denom: f64) -> f64 {
-    (coeff[0] * win[0]
-        + coeff[1] * win[1]
-        + coeff[2] * win[2]
-        + coeff[3] * win[3]
-        + coeff[4] * win[4])
-        / denom
+    (coeff[0] / denom) * win[0]
+        + (coeff[1] / denom) * win[1]
+        + (coeff[2] / denom) * win[2]
+        + (coeff[3] / denom) * win[3]
+        + (coeff[4] / denom) * win[4]
+}
+
+#[inline]
+fn apply_stencil5_deriv(win: &[f64], coeff: [f64; 5], c_denom: f64, dx: f64) -> f64 {
+    let d = c_denom * dx;
+    if d.is_finite() && d > 0.0 {
+        let w0 = coeff[0] / d;
+        let w1 = coeff[1] / d;
+        let w2 = coeff[2] / d;
+        let w3 = coeff[3] / d;
+        let w4 = coeff[4] / d;
+        if w0.is_finite() && w1.is_finite() && w2.is_finite() && w3.is_finite() && w4.is_finite() {
+            return w0 * win[0] + w1 * win[1] + w2 * win[2] + w3 * win[3] + w4 * win[4];
+        }
+        return apply_stencil5(win, coeff, c_denom) / dx;
+    }
+    ((coeff[0] / c_denom) / dx) * win[0]
+        + ((coeff[1] / c_denom) / dx) * win[1]
+        + ((coeff[2] / c_denom) / dx) * win[2]
+        + ((coeff[3] / c_denom) / dx) * win[3]
+        + ((coeff[4] / c_denom) / dx) * win[4]
 }
 
 /// 5-point quadratic Savitzky-Golay smoothing (`[-3, 12, 17, 12, -3] / 35` interior + exact
@@ -1088,13 +1180,6 @@ pub fn savitzky_golay_quadratic_5pt(y: &[f64], dx: f64) -> AxiomResult<(Vec<f64>
 
     let left_win = &y[0..5];
     let right_win = &y[(n - 5)..n];
-    let d70 = 70.0 * dx;
-    let d10 = 10.0 * dx;
-    if !d70.is_finite() || d70 <= 0.0 || !d10.is_finite() || d10 <= 0.0 {
-        return Err(inv_arg(
-            "savitzky_golay_quadratic_5pt dx underflow or overflow",
-        ));
-    }
 
     // Exact 5-point least-squares quadratic boundary evaluations at t = -2, -1 and t = +1, +2
     smooth[0] = apply_stencil5(left_win, [31.0, 9.0, -3.0, -5.0, 3.0], 35.0);
@@ -1102,15 +1187,15 @@ pub fn savitzky_golay_quadratic_5pt(y: &[f64], dx: f64) -> AxiomResult<(Vec<f64>
     smooth[n - 2] = apply_stencil5(right_win, [-5.0, 6.0, 12.0, 13.0, 9.0], 35.0);
     smooth[n - 1] = apply_stencil5(right_win, [3.0, -5.0, -3.0, 9.0, 31.0], 35.0);
 
-    deriv[0] = apply_stencil5(left_win, [-54.0, 13.0, 40.0, 27.0, -26.0], d70);
-    deriv[1] = apply_stencil5(left_win, [-34.0, 3.0, 20.0, 17.0, -6.0], d70);
-    deriv[n - 2] = apply_stencil5(right_win, [6.0, -17.0, -20.0, -3.0, 34.0], d70);
-    deriv[n - 1] = apply_stencil5(right_win, [26.0, -27.0, -40.0, -13.0, 54.0], d70);
+    deriv[0] = apply_stencil5_deriv(left_win, [-54.0, 13.0, 40.0, 27.0, -26.0], 70.0, dx);
+    deriv[1] = apply_stencil5_deriv(left_win, [-34.0, 3.0, 20.0, 17.0, -6.0], 70.0, dx);
+    deriv[n - 2] = apply_stencil5_deriv(right_win, [6.0, -17.0, -20.0, -3.0, 34.0], 70.0, dx);
+    deriv[n - 1] = apply_stencil5_deriv(right_win, [26.0, -27.0, -40.0, -13.0, 54.0], 70.0, dx);
 
     for i in 2..(n - 2) {
         let win = &y[(i - 2)..=(i + 2)];
         smooth[i] = apply_stencil5(win, [-3.0, 12.0, 17.0, 12.0, -3.0], 35.0);
-        deriv[i] = apply_stencil5(win, [-2.0, -1.0, 0.0, 1.0, 2.0], d10);
+        deriv[i] = apply_stencil5_deriv(win, [-2.0, -1.0, 0.0, 1.0, 2.0], 10.0, dx);
     }
 
     ensure_finite(&smooth, "savitzky_golay_quadratic_5pt smooth")?;
@@ -1125,6 +1210,16 @@ pub fn savitzky_golay_quadratic_5pt(y: &[f64], dx: f64) -> AxiomResult<(Vec<f64>
 #[inline]
 fn same_nonzero_sign(x: f64, y: f64) -> bool {
     (x > 0.0 && y > 0.0) || (x < 0.0 && y < 0.0)
+}
+
+#[inline]
+fn safe_span(b: f64, a: f64) -> f64 {
+    let raw = b - a;
+    if raw.is_finite() {
+        raw
+    } else {
+        0.5 * b - 0.5 * a
+    }
 }
 
 /// Exact Brent-Dekker bracketed root finder on $[a, b]$ (`f(a)` and `f(b)` of opposite signs
@@ -1168,7 +1263,7 @@ pub fn brent_root_find(
 
     let mut c = a_cur;
     let mut fc = fa;
-    let mut d = b_cur - a_cur;
+    let mut d = safe_span(b_cur, a_cur);
     let mut e = d;
 
     if fc.abs() < fb.abs() {
@@ -1182,24 +1277,35 @@ pub fn brent_root_find(
 
     for iter in 1..=max_iters {
         let tol1 = 2.0 * f64::EPSILON * b_cur.abs() + 0.5 * tol;
-        let xm = 0.5 * (c - b_cur);
+        let raw_cb = c - b_cur;
+        let xm = if raw_cb.is_finite() {
+            0.5 * raw_cb
+        } else {
+            0.5 * c - 0.5 * b_cur
+        };
         if fb == 0.0 || xm.abs() <= tol1 {
             return Ok((b_cur, iter));
         }
 
         if e.abs() >= tol1 && fa.abs() > fb.abs() {
             let s = fb / fa;
-            let (mut p, mut q) =
-                if (a_cur - c).abs() <= f64::EPSILON * (1.0 + a_cur.abs().max(c.abs())) {
-                    (2.0 * xm * s, 1.0 - s)
-                } else {
-                    let q0 = fa / fc;
-                    let r0 = fb / fc;
+            let (mut p, mut q) = if a_cur == c
+                || (0.5 * a_cur - 0.5 * c).abs() <= 0.5 * f64::EPSILON * a_cur.abs().max(c.abs())
+            {
+                (2.0 * xm * s, 1.0 - s)
+            } else {
+                let q0 = fa / fc;
+                let r0 = fb / fc;
+                let ba = b_cur - a_cur;
+                if ba.is_finite() {
                     (
-                        s * (2.0 * xm * q0 * (q0 - r0) - (b_cur - a_cur) * (r0 - 1.0)),
+                        s * (2.0 * xm * q0 * (q0 - r0) - ba * (r0 - 1.0)),
                         (q0 - 1.0) * (r0 - 1.0) * (s - 1.0),
                     )
-                };
+                } else {
+                    (f64::NAN, 0.0)
+                }
+            };
             if p > 0.0 {
                 q = -q;
             }
@@ -1236,7 +1342,7 @@ pub fn brent_root_find(
         if same_nonzero_sign(fb, fc) {
             c = a_cur;
             fc = fa;
-            d = b_cur - a_cur;
+            d = safe_span(b_cur, a_cur);
             e = d;
         }
         if fc.abs() < fb.abs() {
@@ -1249,7 +1355,12 @@ pub fn brent_root_find(
         }
 
         let tol_now = 2.0 * f64::EPSILON * b_cur.abs() + 0.5 * tol;
-        let xm_now = 0.5 * (c - b_cur);
+        let raw_cb_now = c - b_cur;
+        let xm_now = if raw_cb_now.is_finite() {
+            0.5 * raw_cb_now
+        } else {
+            0.5 * c - 0.5 * b_cur
+        };
         if fb == 0.0 || xm_now.abs() <= tol_now {
             return Ok((b_cur, iter));
         }
@@ -1543,6 +1654,7 @@ pub fn implicit_backward_euler_ode(
 
         for _newton in 0..15 {
             let scale = norm2(&y).max(norm2(&z)).max(dt * norm2(&fz));
+            ensure_scalar_finite(scale, "implicit_backward_euler_ode scale")?;
             let g_norm = norm2(&g);
             ensure_scalar_finite(g_norm, "implicit_backward_euler_ode residual norm")?;
             if g_norm <= 1e-12 * scale {
@@ -1603,7 +1715,9 @@ pub fn implicit_backward_euler_ode(
                     .collect();
                 ensure_finite(&g_trial, "implicit_backward_euler_ode g_trial")?;
                 let gt_norm = norm2(&g_trial);
+                ensure_scalar_finite(gt_norm, "implicit_backward_euler_ode gt_norm")?;
                 let trial_scale = norm2(&y).max(norm2(&z_trial)).max(dt * norm2(&f_trial));
+                ensure_scalar_finite(trial_scale, "implicit_backward_euler_ode trial_scale")?;
                 if gt_norm < g_norm || gt_norm <= 1e-12 * trial_scale {
                     accepted = Some((z_trial, f_trial, g_trial, gt_norm));
                     break;
@@ -1617,10 +1731,12 @@ pub fn implicit_backward_euler_ode(
                 ));
             };
             let step_norm = alpha * norm2(&delta);
+            ensure_scalar_finite(step_norm, "implicit_backward_euler_ode step_norm")?;
             z = z_new;
             fz = f_new;
             g = g_new;
             let new_scale = norm2(&y).max(norm2(&z)).max(dt * norm2(&fz));
+            ensure_scalar_finite(new_scale, "implicit_backward_euler_ode new_scale")?;
             if gt_norm <= 1e-11 * new_scale
                 || (step_norm <= 1e-12 * new_scale && gt_norm <= 1e-9 * new_scale)
             {
@@ -1703,10 +1819,11 @@ pub fn rk45_dormand_prince_adaptive(
 
     let d0 = wrms_norm(&y, &y, &y, atol, rtol)?;
     let d1 = wrms_norm(&k1, &y, &y, atol, rtol)?;
+    let h_floor = (span * 1e-12).max(f64::MIN_POSITIVE).min(span);
     let mut h = if d0 < 1e-5 || d1 < 1e-5 {
-        (1e-6 * span).max(span * 1e-12)
+        (1e-6 * span).max(h_floor)
     } else {
-        (0.01 * (d0 / d1)).clamp(span * 1e-12, span)
+        (0.01 * (d0 / d1)).clamp(h_floor, span)
     };
 
     let mut accepted_steps = 0usize;
@@ -1725,7 +1842,7 @@ pub fn rk45_dormand_prince_adaptive(
         if t + h > t1 {
             h = t1 - t;
         }
-        let h_min = 16.0 * f64::EPSILON * t.abs().max(t1.abs()).max(1.0);
+        let h_min = (16.0 * f64::EPSILON * t.abs().max(t1.abs())).max(f64::MIN_POSITIVE);
         if h <= 0.0 || (h < h_min && (t1 - t) > h_min) {
             return Err(inv_arg("rk45_dormand_prince_adaptive step size underflow"));
         }
@@ -1801,7 +1918,8 @@ pub fn rk45_dormand_prince_adaptive(
 
         if err_nrm <= 1.0 {
             t += h;
-            if (t1 - t).abs() <= 16.0 * f64::EPSILON * t1.abs().max(1.0) {
+            let snap_tol = (16.0 * f64::EPSILON * t.abs().max(t1.abs())).max(f64::MIN_POSITIVE);
+            if (t1 - t).abs() <= snap_tol {
                 t = t1;
             }
             y = y_next;
@@ -1896,7 +2014,7 @@ pub fn velocity_verlet_symplectic(
 
 fn validate_symmetric_psd(n: usize, q: &[f64], ctx: &str) -> AxiomResult<f64> {
     let q_max = q.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-    let eig = jacobi_symmetric_eigen_f64(n, q, 45)?;
+    let eig = jacobi_symmetric_eigen_f64(n, q, 60)?;
     let min_ev = eig.eigenvalues.last().copied().unwrap_or(0.0);
     if min_ev < -1e-10 * q_max {
         return Err(inv_arg(ctx));
@@ -1914,12 +2032,15 @@ fn sym_matvec(n: usize, q: &[f64], x: &[f64], out: &mut [f64]) {
     }
 }
 
-fn qp_objective(q_x: &[f64], c: &[f64], x: &[f64]) -> f64 {
-    let mut acc = NeumaierSum::new();
-    for i in 0..x.len() {
-        acc.push(0.5 * x[i] * q_x[i] + c[i] * x[i]);
+#[inline]
+fn box_pg_component(xi: f64, gi: f64, loi: f64, hii: f64, alpha_ref: f64) -> f64 {
+    let lo_bound = (xi - hii) / alpha_ref;
+    let hi_bound = (xi - loi) / alpha_ref;
+    if lo_bound <= hi_bound {
+        gi.clamp(lo_bound, hi_bound)
+    } else {
+        (xi - (xi - alpha_ref * gi).clamp(loi, hii)) / alpha_ref
     }
-    acc.finish()
 }
 
 /// Minimizes $\frac{1}{2} x^T Q x + c^T x$ subject to $\text{lo}_i \le x_i \le \text{hi}_i$
@@ -1981,8 +2102,10 @@ pub fn projected_gradient_box_qp(
         return Ok(x);
     }
 
-    let alpha_ref = 1.0 / l_max;
-    let mut alpha_bb = 1.0 / l_max;
+    let alpha_ref = (1.0 / l_max).min(1e300);
+    let alpha_lo = (1e-8 * alpha_ref).max(f64::MIN_POSITIVE);
+    let alpha_hi = (1e8 * alpha_ref).min(1e300);
+    let mut alpha_bb = alpha_ref;
     let mut qx = vec![0.0_f64; n];
     let mut qd = vec![0.0_f64; n];
     let mut grad = vec![0.0_f64; n];
@@ -1996,7 +2119,7 @@ pub fn projected_gradient_box_qp(
 
     for _iter in 0..max_iters {
         let pg_map: Vec<f64> = (0..n)
-            .map(|i| (x[i] - (x[i] - alpha_ref * grad[i]).clamp(lo[i], hi[i])) / alpha_ref)
+            .map(|i| box_pg_component(x[i], grad[i], lo[i], hi[i], alpha_ref))
             .collect();
         let pg_norm = norm2(&pg_map);
         ensure_scalar_finite(pg_norm, "projected_gradient_box_qp pg_norm")?;
@@ -2004,40 +2127,103 @@ pub fn projected_gradient_box_qp(
             break;
         }
 
-        let fx = qp_objective(&qx, c_lin, &x);
-        ensure_scalar_finite(fx, "projected_gradient_box_qp objective")?;
-
         // Armijo backtracking along projected arc z(beta) = proj(x - beta * grad)
         let mut beta = alpha_bb;
         let mut d_vec = vec![0.0_f64; n];
         for _ls in 0..30 {
+            let mut all_finite = true;
             for i in 0..n {
-                let zi = (x[i] - beta * grad[i]).clamp(lo[i], hi[i]);
-                d_vec[i] = zi - x[i];
+                let lo_shift = lo[i] - x[i];
+                let hi_shift = hi[i] - x[i];
+                let di = (-beta * grad[i]).clamp(lo_shift, hi_shift);
+                if !di.is_finite() {
+                    all_finite = false;
+                    break;
+                }
+                d_vec[i] = di;
+            }
+            if !all_finite {
+                beta *= 0.5;
+                continue;
             }
             sym_matvec(n, q_spd, &d_vec, &mut qd);
+            if qd.iter().any(|v| !v.is_finite()) {
+                beta *= 0.5;
+                continue;
+            }
             let gd = dot64(&grad, &d_vec);
             let dqd = dot64(&d_vec, &qd);
-            let f_arc = fx + gd + 0.5 * dqd;
-            if f_arc.is_finite() && f_arc <= fx + 1e-4 * gd {
+            let df_arc = gd + 0.5 * dqd;
+            if gd.is_finite() && dqd.is_finite() && df_arc.is_finite() && df_arc <= 1e-4 * gd {
                 break;
             }
             beta *= 0.5;
         }
 
-        // Exact 1D quadratic step tau in (0, 1] along feasible chord x + tau * d_vec
+        // Exact 1D quadratic step along feasible direction d_vec
+        ensure_finite(&d_vec, "projected_gradient_box_qp d_vec")?;
         sym_matvec(n, q_spd, &d_vec, &mut qd);
         ensure_finite(&qd, "projected_gradient_box_qp Qd")?;
         let gd = dot64(&grad, &d_vec);
         let dqd = dot64(&d_vec, &qd);
+        ensure_scalar_finite(gd, "projected_gradient_box_qp gd")?;
+        ensure_scalar_finite(dqd, "projected_gradient_box_qp dQd")?;
         if gd >= 0.0 {
             break;
         }
-        let tau = if dqd > 0.0 {
-            (-gd / dqd).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
+
+        let grad_norm = norm2(&grad);
+        let d_norm = norm2(&d_vec);
+        let is_zero_curv =
+            dqd <= 0.0 || (d_norm > 0.0 && grad_norm.is_finite() && (dqd / d_norm) <= 1e-30 * grad_norm);
+        if is_zero_curv {
+            // Zero-curvature PSD descent direction: jump directly to the box boundary along d_vec
+            let d_max = d_vec.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+            if d_max > 0.0 {
+                let mut hat_tau_max = f64::INFINITY;
+                let mut hit_idx = None;
+                for i in 0..n {
+                    let hat_di_abs = d_vec[i].abs() / d_max;
+                    if hat_di_abs == 0.0 {
+                        continue;
+                    }
+                    let half_rem = if d_vec[i] > 0.0 {
+                        (0.5 * hi[i] - 0.5 * x[i]).max(0.0)
+                    } else {
+                        (0.5 * x[i] - 0.5 * lo[i]).max(0.0)
+                    };
+                    let cand_tau = half_rem / hat_di_abs;
+                    if cand_tau < hat_tau_max {
+                        hat_tau_max = cand_tau;
+                        hit_idx = Some(i);
+                    }
+                }
+                if hat_tau_max.is_finite() {
+                    for i in 0..n {
+                        if d_vec[i] == 0.0 {
+                            continue;
+                        }
+                        if Some(i) == hit_idx {
+                            x[i] = if d_vec[i] > 0.0 { hi[i] } else { lo[i] };
+                        } else {
+                            let half_step = hat_tau_max * (d_vec[i] / d_max);
+                            x[i] = ((x[i] + half_step) + half_step).clamp(lo[i], hi[i]);
+                        }
+                    }
+                }
+            }
+            ensure_finite(&x, "projected_gradient_box_qp x")?;
+            sym_matvec(n, q_spd, &x, &mut qx);
+            ensure_finite(&qx, "projected_gradient_box_qp Qx")?;
+            for i in 0..n {
+                grad[i] = qx[i] + c_lin[i];
+            }
+            ensure_finite(&grad, "projected_gradient_box_qp grad")?;
+            alpha_bb = alpha_ref;
+            continue;
+        }
+
+        let tau = (-gd / dqd).clamp(0.0, 1.0);
 
         let mut s_sq = 0.0_f64;
         let mut s_y = 0.0_f64;
@@ -2063,11 +2249,28 @@ pub fn projected_gradient_box_qp(
         ensure_finite(&x, "projected_gradient_box_qp x")?;
         ensure_finite(&grad, "projected_gradient_box_qp grad")?;
 
-        if s_y > 1e-16 * s_sq && s_sq > 0.0 {
-            alpha_bb = (s_sq / s_y).clamp(1e-8 / l_max, 1e8 / l_max);
+        if s_y > 1e-16 * s_sq && s_sq > 0.0 && s_y.is_finite() && s_sq.is_finite() {
+            alpha_bb = (s_sq / s_y).clamp(alpha_lo, alpha_hi);
         } else {
-            alpha_bb = 1.0 / l_max;
+            alpha_bb = alpha_ref;
         }
+    }
+
+    sym_matvec(n, q_spd, &x, &mut qx);
+    ensure_finite(&qx, "projected_gradient_box_qp Qx")?;
+    for i in 0..n {
+        grad[i] = qx[i] + c_lin[i];
+    }
+    ensure_finite(&grad, "projected_gradient_box_qp grad")?;
+    let final_pg_map: Vec<f64> = (0..n)
+        .map(|i| box_pg_component(x[i], grad[i], lo[i], hi[i], alpha_ref))
+        .collect();
+    let final_pg_norm = norm2(&final_pg_map);
+    ensure_scalar_finite(final_pg_norm, "projected_gradient_box_qp final_pg_norm")?;
+    if final_pg_norm > tol {
+        return Err(inv_arg(
+            "projected_gradient_box_qp failed to converge within max_iters",
+        ));
     }
 
     ensure_finite(&x, "projected_gradient_box_qp output")?;
@@ -2141,6 +2344,8 @@ pub fn augmented_lagrangian_eq_qp(
     let mut prev_eq_norm = f64::INFINITY;
     let b_norm = norm2(b_eq);
     let c_norm = norm2(c_lin);
+    ensure_scalar_finite(b_norm, "augmented_lagrangian_eq_qp b_norm")?;
+    ensure_scalar_finite(c_norm, "augmented_lagrangian_eq_qp c_norm")?;
 
     for _outer in 0..outer_iters {
         for idx in 0..nn {
@@ -2177,18 +2382,29 @@ pub fn augmented_lagrangian_eq_qp(
         }
         ensure_finite(&x, "augmented_lagrangian_eq_qp x")?;
 
+        let mut all_rows_tight = true;
         for r in 0..m_eq {
             let mut ax_r = 0.0_f64;
+            let mut row_abs = b_eq[r].abs();
             for j in 0..n {
-                ax_r += a_eq[r * n + j] * x[j];
+                let prod = a_eq[r * n + j] * x[j];
+                ax_r += prod;
+                row_abs += prod.abs();
             }
+            ensure_scalar_finite(ax_r, "augmented_lagrangian_eq_qp A x")?;
+            ensure_scalar_finite(row_abs, "augmented_lagrangian_eq_qp row_abs")?;
             r_eq[r] = ax_r - b_eq[r];
             lambda[r] += rho * r_eq[r];
+            if r_eq[r].abs() > 1e-13 * row_abs.max(b_norm) {
+                all_rows_tight = false;
+            }
         }
         ensure_finite(&lambda, "augmented_lagrangian_eq_qp lambda")?;
 
         let eq_norm = norm2(&r_eq);
+        ensure_scalar_finite(eq_norm, "augmented_lagrangian_eq_qp eq_norm")?;
         sym_matvec(n, q_spd, &x, &mut qx);
+        ensure_finite(&qx, "augmented_lagrangian_eq_qp Qx")?;
         let mut kkt_stationarity = vec![0.0_f64; n];
         for i in 0..n {
             let mut at_lam = 0.0_f64;
@@ -2197,10 +2413,13 @@ pub fn augmented_lagrangian_eq_qp(
             }
             kkt_stationarity[i] = qx[i] + c_lin[i] + at_lam;
         }
+        ensure_finite(&kkt_stationarity, "augmented_lagrangian_eq_qp KKT")?;
         let stat_norm = norm2(&kkt_stationarity);
-        let b_scale = b_norm.max(ata_max.sqrt() * norm2(&x));
-        let c_scale = c_norm.max(norm2(&qx));
-        if eq_norm <= 1e-13 * b_scale && stat_norm <= 1e-12 * c_scale {
+        let qx_norm = norm2(&qx);
+        ensure_scalar_finite(stat_norm, "augmented_lagrangian_eq_qp stat_norm")?;
+        ensure_scalar_finite(qx_norm, "augmented_lagrangian_eq_qp qx_norm")?;
+        let c_scale = c_norm.max(qx_norm);
+        if all_rows_tight && stat_norm <= 1e-12 * c_scale {
             break;
         }
 
@@ -2212,15 +2431,39 @@ pub fn augmented_lagrangian_eq_qp(
 
     for r in 0..m_eq {
         let mut ax_r = 0.0_f64;
+        let mut row_abs = b_eq[r].abs();
         for j in 0..n {
-            ax_r += a_eq[r * n + j] * x[j];
+            let prod = a_eq[r * n + j] * x[j];
+            ax_r += prod;
+            row_abs += prod.abs();
         }
-        r_eq[r] = ax_r - b_eq[r];
+        ensure_scalar_finite(ax_r, "augmented_lagrangian_eq_qp final A x")?;
+        ensure_scalar_finite(row_abs, "augmented_lagrangian_eq_qp final row_abs")?;
+        if (ax_r - b_eq[r]).abs() > 1e-7 * row_abs.max(b_norm).max(1.0) {
+            return Err(inv_arg(
+                "augmented_lagrangian_eq_qp failed to satisfy equality constraints A x = b",
+            ));
+        }
     }
-    let b_scale_final = b_norm.max(ata_max.sqrt() * norm2(&x));
-    if norm2(&r_eq) > 1e-5 * b_scale_final {
+
+    sym_matvec(n, q_spd, &x, &mut qx);
+    ensure_finite(&qx, "augmented_lagrangian_eq_qp final Qx")?;
+    let qx_norm_final = norm2(&qx);
+    ensure_scalar_finite(qx_norm_final, "augmented_lagrangian_eq_qp final qx_norm")?;
+    let mut kkt = vec![0.0_f64; n];
+    for i in 0..n {
+        let mut at_lam = 0.0_f64;
+        for r in 0..m_eq {
+            at_lam += a_eq[r * n + i] * lambda[r];
+        }
+        kkt[i] = qx[i] + c_lin[i] + at_lam;
+    }
+    ensure_finite(&kkt, "augmented_lagrangian_eq_qp final KKT")?;
+    let kkt_norm = norm2(&kkt);
+    ensure_scalar_finite(kkt_norm, "augmented_lagrangian_eq_qp final kkt_norm")?;
+    if kkt_norm > 1e-6 * c_norm.max(qx_norm_final).max(1.0) {
         return Err(inv_arg(
-            "augmented_lagrangian_eq_qp failed to satisfy equality constraints A x = b",
+            "augmented_lagrangian_eq_qp failed KKT stationarity convergence check",
         ));
     }
 
@@ -2247,6 +2490,9 @@ pub fn nmf_lee_seung(
     let mn = checked_mat_len(m, n)?;
     if m == 0 || n == 0 || v_nonneg.len() != mn {
         return Err(inv_arg("nmf_lee_seung dimension mismatch"));
+    }
+    if max_iters == 0 {
+        return Err(inv_arg("nmf_lee_seung requires max_iters >= 1"));
     }
     if rank_k == 0 || rank_k > m.min(n) {
         return Err(inv_arg("nmf_lee_seung requires 1 <= rank_k <= m.min(n)"));
@@ -2846,5 +3092,196 @@ mod tests {
             }
         })
         .is_err());
+    }
+
+    #[test]
+    fn adversarial_v09_domain_i_scientific_computing_regressions() {
+        // [I-C01] augmented_lagrangian_eq_qp: inconsistent A x = b with large ker(A) drift must fail
+        let incons_ker = augmented_lagrangian_eq_qp(
+            2,
+            2,
+            &[1.0, 0.0, 0.0, 1.0],
+            &[0.0, -1.0e6],
+            &[1.0, 0.0, 1.0, 0.0],
+            &[1.0, 2.0],
+            30,
+        );
+        assert!(incons_ker.is_err());
+
+        // Consistent QP with large ker(A) component still converges accurately
+        let (x_cons, lam_cons) = augmented_lagrangian_eq_qp(
+            2,
+            1,
+            &[1.0, 0.0, 0.0, 1.0],
+            &[0.0, -1.0e6],
+            &[1.0, 0.0],
+            &[1.0],
+            25,
+        )
+        .unwrap();
+        assert!((x_cons[0] - 1.0).abs() < 1e-10);
+        assert!((x_cons[1] - 1.0e6).abs() < 1e-6);
+        assert!((lam_cons[0] + 1.0).abs() < 1e-10);
+
+        // Unconverged 1-outer-iter equality QP with huge Q / tiny rho progress fails feasibility/stationarity
+        assert!(augmented_lagrangian_eq_qp(
+            2,
+            1,
+            &[1.0, 0.0, 0.0, 1.0],
+            &[-1.0e6, 0.0],
+            &[1.0, 1.0],
+            &[2.0],
+            1,
+        )
+        .is_err());
+
+        // [I-C03] rk45_dormand_prince_adaptive: accurate integration on [0, 1e-15] and [0, 1e-14]
+        let (y_fs, steps_fs) = rk45_dormand_prince_adaptive(
+            &[1.0],
+            0.0,
+            1.0e-15,
+            1.0e-11,
+            1.0e-13,
+            500,
+            |_t, y| vec![1.0e15 * y[0]],
+        )
+        .unwrap();
+        assert!(steps_fs >= 5);
+        assert!(
+            (y_fs[0] - 1.0_f64.exp()).abs() < 1.0e-9,
+            "y_fs={} expected e={}",
+            y_fs[0],
+            1.0_f64.exp()
+        );
+
+        let (y_14, steps_14) = rk45_dormand_prince_adaptive(
+            &[1.0],
+            0.0,
+            1.0e-14,
+            1.0e-11,
+            1.0e-13,
+            500,
+            |_t, y| vec![1.0e14 * y[0]],
+        )
+        .unwrap();
+        assert!(steps_14 >= 5);
+        assert!(
+            (y_14[0] - 1.0_f64.exp()).abs() < 1.0e-9,
+            "y_14={} expected e={}",
+            y_14[0],
+            1.0_f64.exp()
+        );
+
+        // [I-C04] pade_matrix_exp_f64: perturbation squaring on diag(-1e20, 1.0) and nilpotent [[0, 1e308], [0, 0]]
+        let exp_stiff = pade_matrix_exp_f64(2, &[-1.0e20, 0.0, 0.0, 1.0]).unwrap();
+        assert!(exp_stiff[0].abs() < 1.0e-15);
+        assert_eq!(exp_stiff[1], 0.0);
+        assert_eq!(exp_stiff[2], 0.0);
+        assert!(
+            (exp_stiff[3] - 1.0_f64.exp()).abs() < 1.0e-13,
+            "got {} expected {}",
+            exp_stiff[3],
+            1.0_f64.exp()
+        );
+
+        let exp_nilp_max = pade_matrix_exp_f64(2, &[0.0, 1.0e308, 0.0, 0.0]).unwrap();
+        assert!((exp_nilp_max[0] - 1.0).abs() < 1.0e-14);
+        assert!((exp_nilp_max[1] - 1.0e308).abs() <= 1.0e293);
+        assert_eq!(exp_nilp_max[2], 0.0);
+        assert!((exp_nilp_max[3] - 1.0).abs() < 1.0e-14);
+
+        // [I-C05] implicit_backward_euler_ode: overflowing norm2(&y) returns NonFiniteDetected instead of fake convergence
+        let be_ovf = implicit_backward_euler_ode(&[1.5e308, 1.5e308], 0.0, 1.0, 4, |_t, _y| {
+            vec![-1.0e307, -1.0e307]
+        });
+        assert!(matches!(
+            be_ovf,
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
+
+        // [I-H08] barycentric_chebyshev_interp: [-1, 1] domain enforcement, exact node hit, and 1e308 overflow immunity
+        assert!(barycentric_chebyshev_interp(&[1.0, 2.0, 3.0], -1.000_001).is_err());
+        assert!(barycentric_chebyshev_interp(&[1.0, 2.0, 3.0], 1.000_001).is_err());
+        let huge_cgl = [1.0e308, 1.0e308];
+        let v_mid = barycentric_chebyshev_interp(&huge_cgl, 0.0).unwrap();
+        let v_off = barycentric_chebyshev_interp(&huge_cgl, 0.37).unwrap();
+        assert!((v_mid - 1.0e308).abs() <= 1.0e293);
+        assert!((v_off - 1.0e308).abs() <= 1.0e293);
+        let nodes4 = cgl_nodes(4);
+        let vals4: Vec<f64> = nodes4.iter().map(|&x| 2.0 * x * x - x + 0.5).collect();
+        assert_eq!(
+            barycentric_chebyshev_interp(&vals4, nodes4[1]).unwrap(),
+            vals4[1]
+        );
+        let near_node = nodes4[1] - 1.0e-15;
+        let expected_near = 2.0 * near_node * near_node - near_node + 0.5;
+        assert!(
+            (barycentric_chebyshev_interp(&vals4, near_node).unwrap() - expected_near).abs()
+                < 1.0e-13
+        );
+
+        // [I-H09] projected_gradient_box_qp: zero-curvature PSD boundary jump and post-loop stationarity verification
+        let x_psd_box = projected_gradient_box_qp(
+            2,
+            &[1.0e12, 0.0, 0.0, 0.0],
+            &[-1.0e12, -1.0],
+            &[1.0, 1.0],
+            &[10.0, 10.0],
+            5,
+            1.0e-10,
+        )
+        .unwrap();
+        assert!((x_psd_box[0] - 1.0).abs() < 1.0e-10);
+        assert!((x_psd_box[1] - 10.0).abs() < 1.0e-10);
+
+        // Unconverged 1-iter rotated ill-conditioned SPD box QP must return Err rather than silent suboptimal iterate
+        let q_rot = [500.5, -499.5, -499.5, 500.5];
+        assert!(projected_gradient_box_qp(
+            2,
+            &q_rot,
+            &[-10.0, -5.0],
+            &[0.0, 0.0],
+            &[100.0, 100.0],
+            1,
+            1.0e-10,
+        )
+        .is_err());
+
+        // [I-H10] Multi-scale solve_tridiagonal & scale-homogeneous CSR symmetry check
+        let tri_sol =
+            solve_tridiagonal(&[0.0], &[1.0e20, 1.0], &[0.0], &[2.0e20, 3.0], "multiscale")
+                .unwrap();
+        assert!((tri_sol[0] - 2.0).abs() < 1.0e-13);
+        assert!((tri_sol[1] - 3.0).abs() < 1.0e-13);
+
+        let tiny_asym_csr = CooMatrix::new(
+            2,
+            2,
+            vec![0, 1],
+            vec![1, 0],
+            vec![1.0e-20_f32, 2.0e-20_f32],
+        )
+        .unwrap()
+        .to_csr_radix();
+        assert!(lanczos_top_eigen_csr(&tiny_asym_csr, 1, 7).is_err());
+
+        // [I-M13] Extreme-domain Brent root finding, Gauss-Kronrod quadrature, and Savitzky-Golay 1e308 smoothing
+        let (huge_root, _) =
+            brent_root_find(-1.0e308, 1.0e308, 1.0e295, 200, |x| 0.5 * x - 1.0e307).unwrap();
+        assert!((huge_root - 2.0e307).abs() <= 1.0e296);
+
+        let (gk_huge, _) =
+            adaptive_gauss_kronrod_g7k15(-1.0e307, 1.0e307, 1.0e-10, 32, |_| 1.0e-307).unwrap();
+        assert!((gk_huge - 2.0).abs() < 1.0e-11);
+
+        let (sg_huge, dsg_huge) = savitzky_golay_quadratic_5pt(&[1.0e308; 7], 1.0).unwrap();
+        for (&s, &ds) in sg_huge.iter().zip(dsg_huge.iter()) {
+            assert!(s.is_finite() && (s - 1.0e308).abs() <= 1.0e294);
+            assert!(ds.is_finite() && ds.abs() <= 1.0e294);
+        }
+
+        // [I-M14] nmf_lee_seung rejects max_iters == 0 (both nonzero V and zero V)
+        assert!(nmf_lee_seung(2, 2, &[1.0, 2.0, 2.0, 4.0], 1, 0, 1).is_err());
+        assert!(nmf_lee_seung(2, 2, &[0.0; 4], 1, 0, 1).is_err());
     }
 }

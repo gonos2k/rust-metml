@@ -637,6 +637,13 @@ impl BitPackedTernary {
     }
 
     pub fn dequantize(&self) -> Vec<f32> {
+        let needed = self.len.div_ceil(4);
+        assert!(
+            self.packed.len() >= needed,
+            "BitPackedTernary::dequantize packed buffer length {} < required {}",
+            self.packed.len(),
+            needed
+        );
         let mut out = Vec::with_capacity(self.len);
         for i in 0..self.len {
             let code = (self.packed[i / 4] >> ((i % 4) * 2)) & 0b11;
@@ -736,5 +743,16 @@ mod tests {
         let ter = BitPackedTernary::quantize(&vals);
         let ter_rec = ter.dequantize();
         assert_eq!(ter_rec.len(), 32);
+    }
+
+    #[test]
+    #[should_panic(expected = "BitPackedTernary::dequantize packed buffer length")]
+    fn adversarial_bitpacked_ternary_dequantize_rejects_short_buffer() {
+        let forged = BitPackedTernary {
+            len: usize::MAX,
+            scale: 1.0,
+            packed: Vec::new(),
+        };
+        let _ = forged.dequantize();
     }
 }

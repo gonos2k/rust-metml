@@ -192,7 +192,7 @@ fn p084_ssa_operator_fusion_cpu_numerical_equivalence() -> UseCaseResult {
     inputs.insert("gamma".into(), Tensor::ones(vec![16]));
     let y0 = execute_cpu(&g, &inputs).unwrap()[0].to_vec_f32();
     let y1 = execute_cpu(&opt, &inputs).unwrap()[0].to_vec_f32();
-    let diff = y0.iter().zip(&y1).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    let diff = super::max_nan_f32(y0.iter().zip(&y1).map(|(a, b)| (a - b).abs()));
     UseCaseResult::new(
         "P084",
         "9. 자동미분·통합 타일 컴파일러",
@@ -627,7 +627,7 @@ fn p100_end_to_end_kim_3d_sfno_grib2_netcdf_llm_briefing() -> UseCaseResult {
     }
     let pred = sfno.forward(&x0).unwrap();
     let z_pred = &pred[..n];
-    let max_z = z_pred.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let max_z = super::max_nan_f64(z_pred.iter().copied());
 
     let nc = encode_netcdf3_classic(
         &NetCdfDataset::from_latlon_channels(&grid, "kim_sfno", "norm", &[("z500", z_pred)])

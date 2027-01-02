@@ -40,10 +40,10 @@ fn main() {
         let out_path = args
             .get(pos + 1)
             .map(String::as_str)
-            .unwrap_or("docs/USE_CASES_400.md");
+            .unwrap_or("docs/USE_CASES_500.md");
         let ok = use_cases::export_use_cases_markdown(Path::new(out_path))
-            .expect("failed to write USE_CASES_400.md");
-        println!("Exported 400 use-case problems to '{out_path}' (all_passed={ok})");
+            .expect("failed to write USE_CASES_500.md");
+        println!("Exported 500 use-case problems to '{out_path}' (all_passed={ok})");
         if !ok {
             std::process::exit(1);
         }
@@ -58,8 +58,8 @@ fn main() {
     }
 
     println!("==========================================================================");
-    println!("  rust-metml (MetML v0.8.0) — Pure-Rust All-Algorithms, DL & Earth-AI");
-    println!("  Zero-Dep Core | AVX-512F | 106-bit Repro | Hardened Safety | 400 Cases");
+    println!("  rust-metml (MetML v0.9.0) — Pure-Rust All-Algorithms, DL & Earth-AI");
+    println!("  Zero-Dep Core | AVX-512F | 106-bit Repro | Hardened Safety | 500 Cases");
     println!("==========================================================================\n");
 
     demo_layer0_and_layer1();

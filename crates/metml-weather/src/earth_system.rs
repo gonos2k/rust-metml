@@ -5,7 +5,6 @@
 
 use core::f64::consts::PI;
 use metml_core::{repro_sum_f64, AxiomError, AxiomResult};
-use metml_tensor::cholesky_solve_f64;
 
 #[inline]
 fn inv_arg(msg: &str) -> AxiomError {
@@ -78,10 +77,10 @@ pub fn radar_zr_and_dualpol_rainrate(
 
     if !(-30.0..=85.0).contains(&z_dbz)
         || !(-2.0..=8.0).contains(&zdr_db)
-        || kdp_deg_km < 0.0
+        || !(0.0..=40.0).contains(&kdp_deg_km)
     {
         return Err(inv_arg(
-            "radar_zr_and_dualpol_rainrate requires z_dbz in [-30, 85], zdr_db in [-2, 8], kdp >= 0",
+            "radar_zr_and_dualpol_rainrate requires z_dbz in [-30, 85], zdr_db in [-2, 8], kdp in [0, 40]",
         ));
     }
 
@@ -124,7 +123,13 @@ pub fn doppler_velocity_unwrap_1d(
     for i in 1..folded_vel_ms.len() {
         let dv = folded_vel_ms[i] - folded_vel_ms[i - 1];
         ensure_finite_scalar(dv, i, "doppler_velocity_unwrap_1d dv")?;
-        let n_folds = (dv / two_v_nyq).round();
+        let ratio = dv / two_v_nyq;
+        if !ratio.is_finite() || ratio.abs() > 4.5e15 {
+            return Err(inv_arg(
+                "doppler_velocity_unwrap_1d fold count exceeds exact IEEE-754 integer precision",
+            ));
+        }
+        let n_folds = ratio.round();
         let dv_unwrapped = dv - two_v_nyq * n_folds;
         let next_v = out[i - 1] + dv_unwrapped;
         ensure_finite_scalar(next_v, i, "doppler_velocity_unwrap_1d unwrapped")?;
@@ -164,12 +169,12 @@ pub fn planck_radiance_and_brightness_temp(
     const K_BOLTZMANN: f64 = 1.380_649e-23;
 
     let lambda_m = wavelength_um * 1.0e-6;
-    let lambda_m5 = lambda_m.powi(5);
-    if !lambda_m.is_finite() || lambda_m <= 0.0 || !lambda_m5.is_finite() || lambda_m5 <= 0.0 {
+    if !lambda_m.is_finite() || lambda_m <= 0.0 {
         return Err(inv_arg(
             "planck_radiance_and_brightness_temp wavelength scale underflow/overflow",
         ));
     }
+    let lambda_m5 = lambda_m.powi(5);
 
     let two_hc2_um = 2.0 * H_PLANCK * C_LIGHT * C_LIGHT * 1.0e-6;
     let hc_over_lk = (H_PLANCK * C_LIGHT) / (lambda_m * K_BOLTZMANN);
@@ -186,13 +191,34 @@ pub fn planck_radiance_and_brightness_temp(
                 "planck_radiance_and_brightness_temp invalid exponent",
             ));
         }
-        let denom_exp = exponent.exp_m1();
-        if !denom_exp.is_finite() || denom_exp <= 0.0 {
-            return Err(inv_arg(
-                "planck_radiance_and_brightness_temp radiance exponent overflow",
-            ));
-        }
-        let rad = two_hc2_um / (lambda_m5 * denom_exp);
+        let rad = if exponent <= 705.0
+            && lambda_m5.is_finite()
+            && lambda_m5 >= f64::MIN_POSITIVE
+        {
+            let denom_exp = exponent.exp_m1();
+            let prod = lambda_m5 * denom_exp;
+            if denom_exp.is_finite()
+                && denom_exp > 0.0
+                && prod.is_finite()
+                && prod >= f64::MIN_POSITIVE
+            {
+                two_hc2_um / prod
+            } else {
+                let log_denom = if exponent > 40.0 {
+                    exponent
+                } else {
+                    denom_exp.ln()
+                };
+                (two_hc2_um.ln() - 5.0 * lambda_m.ln() - log_denom).exp()
+            }
+        } else {
+            let log_denom = if exponent > 40.0 {
+                exponent
+            } else {
+                exponent.exp_m1().ln()
+            };
+            (two_hc2_um.ln() - 5.0 * lambda_m.ln() - log_denom).exp()
+        };
         if !rad.is_finite() || rad <= 0.0 {
             return Err(inv_arg(
                 "planck_radiance_and_brightness_temp non-positive or non-finite radiance",
@@ -200,19 +226,45 @@ pub fn planck_radiance_and_brightness_temp(
         }
         Ok(rad)
     } else {
-        let denom_prod = lambda_m5 * val;
-        if !denom_prod.is_finite() || denom_prod <= 0.0 {
-            return Err(inv_arg(
-                "planck_radiance_and_brightness_temp radiance scale underflow/overflow",
-            ));
-        }
-        let ratio = two_hc2_um / denom_prod;
-        if !ratio.is_finite() || ratio <= 0.0 {
-            return Err(inv_arg(
-                "planck_radiance_and_brightness_temp inverse ratio overflow",
-            ));
-        }
-        let ln_term = ratio.ln_1p();
+        let denom_prod = if lambda_m5.is_finite() && lambda_m5 >= f64::MIN_POSITIVE {
+            lambda_m5 * val
+        } else {
+            0.0
+        };
+        let ln_term = if denom_prod.is_finite() && denom_prod >= f64::MIN_POSITIVE {
+            let ratio = two_hc2_um / denom_prod;
+            if ratio.is_finite() && ratio >= f64::MIN_POSITIVE {
+                ratio.ln_1p()
+            } else {
+                let log_ratio = two_hc2_um.ln() - 5.0 * lambda_m.ln() - val.ln();
+                if !log_ratio.is_finite() {
+                    return Err(inv_arg(
+                        "planck_radiance_and_brightness_temp inverse log_ratio overflow",
+                    ));
+                }
+                if log_ratio > 40.0 {
+                    log_ratio
+                } else if log_ratio < -40.0 {
+                    log_ratio.exp()
+                } else {
+                    log_ratio.exp().ln_1p()
+                }
+            }
+        } else {
+            let log_ratio = two_hc2_um.ln() - 5.0 * lambda_m.ln() - val.ln();
+            if !log_ratio.is_finite() {
+                return Err(inv_arg(
+                    "planck_radiance_and_brightness_temp inverse log_ratio overflow",
+                ));
+            }
+            if log_ratio > 40.0 {
+                log_ratio
+            } else if log_ratio < -40.0 {
+                log_ratio.exp()
+            } else {
+                log_ratio.exp().ln_1p()
+            }
+        };
         if !ln_term.is_finite() || ln_term <= 0.0 {
             return Err(inv_arg(
                 "planck_radiance_and_brightness_temp inverse logarithm degenerate",
@@ -274,7 +326,8 @@ pub struct OemRetrievalOutcome {
 
 /// Rodgers (2000) Optimal Estimation Method (OEM) solving
 /// $\hat{S}^{-1} = S_a^{-1} + K^T S_\epsilon^{-1} K$, $G = \hat{S} K^T S_\epsilon^{-1}$,
-/// $\hat{x} = x_a + G(y - K x_a)$, averaging kernel $A = G K$, and $\text{DFS} = \text{tr}(A)$.
+/// $\hat{x} = x_a + G(y - K x_a)$, averaging kernel $A = G K$, and $\text{DFS} = \text{tr}(A)$
+/// via sequential Joseph-stabilized Sherman-Morrison-Kalman updates (free of $S_a^{-1} / S_\epsilon^{-1}$ overflow).
 pub fn rodgers_optimal_estimation_retrieval(
     n_state: usize,
     m_obs: usize,
@@ -315,97 +368,142 @@ pub fn rodgers_optimal_estimation_retrieval(
         ));
     }
 
-    // Form exact symmetric posterior precision matrix S_hat^-1 = S_a^-1 + K^T S_eps^-1 K
-    let mut s_hat_inv = vec![0.0_f64; nn];
+    let mut x_hat = x_prior.to_vec();
+    let mut s_cov = vec![0.0_f64; nn];
     for i in 0..n_state {
-        s_hat_inv[i * n_state + i] = 1.0 / s_a_diag[i];
+        s_cov[i * n_state + i] = s_a_diag[i];
     }
-    for (obs, &se_var) in s_eps_diag.iter().enumerate() {
-        let inv_se = 1.0 / se_var;
-        let row_off = obs * n_state;
+    let mut averaging_kernel = vec![0.0_f64; nn];
+
+    let mut v = vec![0.0_f64; n_state];
+    let mut g = vec![0.0_f64; n_state];
+    let mut sg = vec![0.0_f64; n_state];
+    let mut u_ak = vec![0.0_f64; n_state];
+    let mut w_mat = vec![0.0_f64; nn];
+    let mut wk = vec![0.0_f64; n_state];
+    let mut s_next = vec![0.0_f64; nn];
+
+    for (obs, &se) in s_eps_diag.iter().enumerate() {
+        let k_r = &k_jac[obs * n_state..(obs + 1) * n_state];
+
+        let mut kv_raw = 0.0_f64;
+        let mut k_diag_scale = 0.0_f64;
         for i in 0..n_state {
-            let ki_w = k_jac[row_off + i] * inv_se;
-            for j in i..n_state {
-                s_hat_inv[i * n_state + j] += ki_w * k_jac[row_off + j];
-            }
-        }
-    }
-    for i in 0..n_state {
-        for j in (i + 1)..n_state {
-            s_hat_inv[j * n_state + i] = s_hat_inv[i * n_state + j];
-        }
-    }
-    ensure_finite_slice(&s_hat_inv, "OEM s_hat_inv")?;
-
-    // Invert S_hat^-1 via cholesky_solve_f64 against columns of I_n
-    let mut s_hat = vec![0.0_f64; nn];
-    let mut e_col = vec![0.0_f64; n_state];
-    for col in 0..n_state {
-        e_col[col] = 1.0;
-        let solved_col = cholesky_solve_f64(n_state, &s_hat_inv, &e_col)?;
-        e_col[col] = 0.0;
-        for row in 0..n_state {
-            s_hat[row * n_state + col] = solved_col[row];
-        }
-    }
-    ensure_finite_slice(&s_hat, "OEM s_hat")?;
-
-    // Gain matrix G = S_hat * K^T * S_eps^-1 (n_state x m_obs)
-    let mut gain = vec![0.0_f64; mn];
-    for i in 0..n_state {
-        for obs in 0..m_obs {
-            let inv_se = 1.0 / s_eps_diag[obs];
             let mut acc = 0.0_f64;
             for j in 0..n_state {
-                acc += s_hat[i * n_state + j] * (k_jac[obs * n_state + j] * inv_se);
+                acc += s_cov[i * n_state + j] * k_r[j];
             }
-            gain[i * m_obs + obs] = acc;
+            ensure_finite_scalar(acc, i, "OEM S * k_r")?;
+            v[i] = acc;
+            kv_raw += k_r[i] * acc;
+            let s_ii = s_cov[i * n_state + i].max(0.0);
+            k_diag_scale += (k_r[i] * k_r[i]) * s_ii;
         }
-    }
-    ensure_finite_slice(&gain, "OEM gain")?;
+        ensure_finite_scalar(kv_raw, obs, "OEM k_r * S * k_r")?;
+        ensure_finite_scalar(k_diag_scale, obs, "OEM k_diag_scale")?;
 
-    // Innovation y - K * x_a and posterior state x_hat = x_a + G * (y - K * x_a)
-    let mut innov = vec![0.0_f64; m_obs];
-    for obs in 0..m_obs {
+        let null_tol = (4.0 * f64::EPSILON) * (4.0 * f64::EPSILON) * k_diag_scale;
+        if kv_raw <= null_tol {
+            continue;
+        }
+
+        // Enforce PSD Cauchy-Schwarz bound |v_i| <= sqrt(S_ii * (k_r^T S k_r))
+        for i in 0..n_state {
+            let s_ii = s_cov[i * n_state + i].max(0.0);
+            let cs_bound = (s_ii * kv_raw).sqrt();
+            if cs_bound.is_finite() {
+                v[i] = v[i].clamp(-cs_bound, cs_bound);
+            }
+        }
+
+        let denom = kv_raw + se;
+        if !denom.is_finite() || denom <= 0.0 {
+            return Err(inv_arg("rodgers_optimal_estimation_retrieval invalid innovation variance"));
+        }
+
+        let sqrt_se = se.sqrt();
+        for i in 0..n_state {
+            g[i] = v[i] / denom;
+            sg[i] = sqrt_se * g[i];
+            ensure_finite_scalar(g[i], i, "OEM Kalman gain")?;
+            ensure_finite_scalar(sg[i], i, "OEM scaled Kalman gain")?;
+        }
+
+        // State update: x_hat += g * (y_r - k_r . x_hat)
         let mut kx = 0.0_f64;
         for j in 0..n_state {
-            kx += k_jac[obs * n_state + j] * x_prior[j];
+            kx += k_r[j] * x_hat[j];
         }
-        innov[obs] = y_obs[obs] - kx;
-    }
-    ensure_finite_slice(&innov, "OEM innovation")?;
-
-    let mut x_hat = vec![0.0_f64; n_state];
-    for i in 0..n_state {
-        let mut corr = 0.0_f64;
-        for obs in 0..m_obs {
-            corr += gain[i * m_obs + obs] * innov[obs];
+        let innov = y_obs[obs] - kx;
+        ensure_finite_scalar(innov, obs, "OEM innovation")?;
+        for i in 0..n_state {
+            x_hat[i] += g[i] * innov;
+            ensure_finite_scalar(x_hat[i], i, "OEM x_hat")?;
         }
-        x_hat[i] = x_prior[i] + corr;
-    }
-    ensure_finite_slice(&x_hat, "OEM x_hat")?;
 
-    // Averaging kernel A = G * K (n_state x n_state) and DFS = tr(A)
-    let mut averaging_kernel = vec![0.0_f64; nn];
-    let mut dfs_signal = 0.0_f64;
-    for i in 0..n_state {
+        // Averaging kernel update: A += g * (k_r^T - k_r^T * A)
         for j in 0..n_state {
-            let mut acc = 0.0_f64;
-            for obs in 0..m_obs {
-                acc += gain[i * m_obs + obs] * k_jac[obs * n_state + j];
+            let mut ka_j = 0.0_f64;
+            for l in 0..n_state {
+                ka_j += k_r[l] * averaging_kernel[l * n_state + j];
             }
-            averaging_kernel[i * n_state + j] = acc;
-            if i == j {
-                dfs_signal += acc;
+            u_ak[j] = k_r[j] - ka_j;
+            ensure_finite_scalar(u_ak[j], j, "OEM averaging kernel delta")?;
+        }
+        for i in 0..n_state {
+            for j in 0..n_state {
+                averaging_kernel[i * n_state + j] += g[i] * u_ak[j];
+            }
+        }
+
+        // Factored Joseph covariance update:
+        // W = (I - g * k_r^T) * S = S - g * v^T
+        // S_next = W * (I - g * k_r^T)^T + se * g * g^T = W - (W * k_r) * g^T + sg * sg^T
+        for i in 0..n_state {
+            let gi = g[i];
+            let mut wk_i = 0.0_f64;
+            for j in 0..n_state {
+                let wij = s_cov[i * n_state + j] - gi * v[j];
+                w_mat[i * n_state + j] = wij;
+                wk_i += wij * k_r[j];
+            }
+            ensure_finite_scalar(wk_i, i, "OEM Joseph W*k")?;
+            wk[i] = wk_i;
+        }
+        for i in 0..n_state {
+            for j in 0..n_state {
+                s_next[i * n_state + j] = w_mat[i * n_state + j] - wk[i] * g[j] + sg[i] * sg[j];
+            }
+        }
+        for i in 0..n_state {
+            let diag = s_next[i * n_state + i];
+            ensure_finite_scalar(diag, i, "OEM Joseph diagonal")?;
+            s_cov[i * n_state + i] = diag.clamp(0.0, s_a_diag[i]);
+            for j in (i + 1)..n_state {
+                let sym = 0.5 * (s_next[i * n_state + j] + s_next[j * n_state + i]);
+                ensure_finite_scalar(sym, i * n_state + j, "OEM Joseph off-diagonal")?;
+                s_cov[i * n_state + j] = sym;
+                s_cov[j * n_state + i] = sym;
             }
         }
     }
+
+    ensure_finite_slice(&x_hat, "OEM x_hat")?;
     ensure_finite_slice(&averaging_kernel, "OEM averaging_kernel")?;
-    ensure_finite_scalar(dfs_signal, 0, "OEM dfs_signal")?;
+
+    let mut raw_dfs = 0.0_f64;
+    for i in 0..n_state {
+        raw_dfs += averaging_kernel[i * n_state + i];
+    }
+    ensure_finite_scalar(raw_dfs, 0, "OEM dfs_signal")?;
+    let max_dfs = n_state.min(m_obs) as f64;
+    let dfs_signal = raw_dfs.clamp(0.0, max_dfs);
 
     let mut posterior_std = Vec::with_capacity(n_state);
     for i in 0..n_state {
-        let var_i = checked_nonneg(s_hat[i * n_state + i], i, "OEM posterior variance")?;
+        let diag = s_cov[i * n_state + i];
+        ensure_finite_scalar(diag, i, "OEM posterior variance")?;
+        let var_i = diag.clamp(0.0, s_a_diag[i]);
         posterior_std.push(var_i.sqrt());
     }
 
@@ -433,7 +531,7 @@ pub struct ChapmanLayerConfig {
 
 /// Chapman stratospheric photolysis production profile
 /// $q(z) = \sigma I_\infty n_0 \exp(-z/H - \sigma n_0 H_{\text{cm}} \sec\chi \, e^{-z/H})$
-/// and analytical peak altitude $z_{\max} = H \ln(\sigma n_0 H_{\text{cm}} \sec\chi)$.
+/// and analytical peak altitude $z_{\max} = \max(0, H \ln(\sigma n_0 H_{\text{cm}} \sec\chi))$.
 pub fn chapman_ozone_production_profile(
     altitudes_km: &[f64],
     cfg: ChapmanLayerConfig,
@@ -472,7 +570,11 @@ pub fn chapman_ozone_production_profile(
         ));
     }
 
-    let z_max_km = cfg.scale_height_km * tau0.ln();
+    let z_max_km = if cfg.solar_flux_inf == 0.0 || tau0 <= 1.0 {
+        0.0
+    } else {
+        cfg.scale_height_km * tau0.ln()
+    };
     ensure_finite_scalar(z_max_km, 0, "chapman z_max_km")?;
 
     let mut q_profile = Vec::with_capacity(altitudes_km.len());
@@ -491,8 +593,8 @@ pub fn chapman_ozone_production_profile(
 /// Leighton $\text{NO}_x\text{–O}_3$ photochemistry ($\text{NO}_2 + h\nu \xrightarrow{j} \text{NO} + \text{O}_3$,
 /// $\text{NO} + \text{O}_3 \xrightarrow{k} \text{NO}_2$).
 ///
-/// Exact conservation of $N = [\text{NO}] + [\text{NO}_2]$ and $O_x = [\text{O}_3] + [\text{NO}_2]$
-/// for arbitrarily large $\Delta t > 0$.
+/// Solves directly for the cancellation-free incremental reaction extent
+/// $\xi = [\text{NO}_2]^{n+1} - [\text{NO}_2]^n \in [-[\text{NO}_2]^n, \min([\text{NO}]^n, [\text{O}_3]^n)]$.
 pub fn leighton_nox_o3_implicit_step(
     no_ppb: f64,
     no2_ppb: f64,
@@ -521,58 +623,67 @@ pub fn leighton_nox_o3_implicit_step(
         ));
     }
 
-    let n_inv = no_ppb + no2_ppb;
-    let ox_inv = o3_ppb + no2_ppb;
-    ensure_finite_scalar(n_inv, 0, "leighton N invariant")?;
-    ensure_finite_scalar(ox_inv, 1, "leighton Ox invariant")?;
-
-    if steps == 0 || n_inv == 0.0 {
+    if steps == 0 {
         return Ok((no_ppb, no2_ppb, o3_ppb));
     }
 
-    let delta = ox_inv - n_inv;
-    let x_min = if n_inv > ox_inv { n_inv - ox_inv } else { 0.0 };
     let a = k_no_o3_ppb_s * dt_s;
     let j_dt = j_no2_s * dt_s;
-    let b = 1.0 + j_dt + a * delta;
+    let u = 1.0 + j_dt;
     ensure_finite_scalar(a, 0, "leighton quadratic a")?;
     ensure_finite_scalar(j_dt, 1, "leighton j*dt")?;
-    ensure_finite_scalar(b, 2, "leighton quadratic b")?;
+    ensure_finite_scalar(u, 2, "leighton 1 + j*dt")?;
 
-    let mut x = no_ppb;
+    let mut no = no_ppb;
+    let mut no2 = no2_ppb;
+    let mut o3 = o3_ppb;
+
     for step_idx in 0..steps {
-        let c = x + j_dt * n_inv;
-        ensure_finite_scalar(c, step_idx, "leighton quadratic c")?;
-
-        let raw_x = if a == 0.0 {
-            c / (1.0 + j_dt)
+        let xi_min = -no2;
+        let xi_max = no.min(o3);
+        let raw_xi = if a == 0.0 {
+            -(j_dt * no2) / u
         } else {
-            let ac = a * c;
-            ensure_finite_scalar(ac, step_idx, "leighton quadratic a*c")?;
-            let sqrt_disc = b.hypot(2.0 * ac.sqrt());
-            ensure_finite_scalar(sqrt_disc, step_idx, "leighton quadratic disc")?;
-            if b >= 0.0 {
-                let denom = b + sqrt_disc;
-                if denom <= 0.0 {
-                    0.0
-                } else {
-                    (2.0 * c) / denom
-                }
-            } else {
-                (-b + sqrt_disc) / (2.0 * a)
-            }
+            let sum_no_o3 = no + o3;
+            let diff_no_o3 = (no - o3).abs();
+            ensure_finite_scalar(sum_no_o3, step_idx, "leighton no + o3")?;
+            let b = u + a * sum_no_o3;
+            let (hi, lo) = if no >= o3 { (no, o3) } else { (o3, no) };
+            let a_no_o3 = if a < 1.0 { (a * hi) * lo } else { hi * (a * lo) };
+            let j_no2 = j_dt * no2;
+            ensure_finite_scalar(b, step_idx, "leighton quadratic b")?;
+            ensure_finite_scalar(a_no_o3, step_idx, "leighton a*no*o3")?;
+            ensure_finite_scalar(j_no2, step_idx, "leighton j*dt*no2")?;
+            let c = a_no_o3 - j_no2;
+            ensure_finite_scalar(c, step_idx, "leighton quadratic c")?;
+
+            let p = u + a * diff_no_o3;
+            let q_inner = u * xi_max + j_no2;
+            let q = 4.0 * a * q_inner;
+            ensure_finite_scalar(p, step_idx, "leighton discriminant p")?;
+            ensure_finite_scalar(q, step_idx, "leighton discriminant q")?;
+            let sqrt_delta = p.hypot(q.sqrt());
+            ensure_finite_scalar(sqrt_delta, step_idx, "leighton sqrt(Delta)")?;
+            let denom = b + sqrt_delta;
+            ensure_finite_scalar(denom, step_idx, "leighton root denom")?;
+            (2.0 * c) / denom
         };
 
-        x = checked_clamp(raw_x, x_min, n_inv, step_idx, "leighton root")?;
+        let xi = checked_clamp(raw_xi, xi_min, xi_max, step_idx, "leighton extent xi")?;
+        if xi == 0.0 {
+            break;
+        }
+        no = checked_nonneg(no - xi, 0, "leighton no_out")?;
+        no2 = checked_nonneg(no2 + xi, 1, "leighton no2_out")?;
+        o3 = checked_nonneg(o3 - xi, 2, "leighton o3_out")?;
     }
 
-    let no2_out = checked_nonneg(n_inv - x, 1, "leighton no2_out")?;
-    let o3_out = checked_nonneg(ox_inv - no2_out, 2, "leighton o3_out")?;
-    Ok((x, no2_out, o3_out))
+    Ok((no, no2, o3))
 }
 
 /// Steady-state ground-level ($z = 0$) Gaussian plume concentration ($\mu\text{g m}^{-3}$) with total
-/// surface reflection using Briggs (1973) open-country Pasquill-Gifford dispersion classes `'A'..='F'`.
+/// surface reflection using Briggs (1973) open-country Pasquill-Gifford dispersion classes `'A'..='F'`
+/// (case-insensitive `'a'..='f'`).
 pub fn gaussian_plume_ground_conc_ug_m3(
     downwind_x_m: f64,
     crosswind_y_m: f64,
@@ -594,14 +705,48 @@ pub fn gaussian_plume_ground_conc_ug_m3(
     }
 
     let x = downwind_x_m;
-    let sy_scale = (1.0 + 0.0001 * x).sqrt();
-    let (sigma_y, sigma_z) = match stability_class {
-        'A' => (0.22 * x / sy_scale, 0.20 * x),
-        'B' => (0.16 * x / sy_scale, 0.12 * x),
-        'C' => (0.11 * x / sy_scale, 0.08 * x / (1.0 + 0.0002 * x).sqrt()),
-        'D' => (0.08 * x / sy_scale, 0.06 * x / (1.0 + 0.0015 * x).sqrt()),
-        'E' => (0.06 * x / sy_scale, 0.03 * x / (1.0 + 0.0003 * x)),
-        'F' => (0.04 * x / sy_scale, 0.016 * x / (1.0 + 0.0003 * x)),
+    let tx_y = 0.0001 * x;
+    let log_sy_denom = 0.5
+        * if tx_y > 1.0e16 {
+            tx_y.ln()
+        } else {
+            tx_y.ln_1p()
+        };
+    let (cy, cz, log_sz_denom) = match stability_class.to_ascii_uppercase() {
+        'A' => (0.22_f64, 0.20_f64, 0.0_f64),
+        'B' => (0.16_f64, 0.12_f64, 0.0_f64),
+        'C' => {
+            let tx = 0.0002 * x;
+            (
+                0.11_f64,
+                0.08_f64,
+                0.5 * if tx > 1.0e16 { tx.ln() } else { tx.ln_1p() },
+            )
+        }
+        'D' => {
+            let tx = 0.0015 * x;
+            (
+                0.08_f64,
+                0.06_f64,
+                0.5 * if tx > 1.0e16 { tx.ln() } else { tx.ln_1p() },
+            )
+        }
+        'E' => {
+            let tx = 0.0003 * x;
+            (
+                0.06_f64,
+                0.03_f64,
+                if tx > 1.0e16 { tx.ln() } else { tx.ln_1p() },
+            )
+        }
+        'F' => {
+            let tx = 0.0003 * x;
+            (
+                0.04_f64,
+                0.016_f64,
+                if tx > 1.0e16 { tx.ln() } else { tx.ln_1p() },
+            )
+        }
         _ => {
             return Err(inv_arg(
                 "gaussian_plume_ground_conc_ug_m3 stability_class must be in 'A'..='F'",
@@ -609,23 +754,52 @@ pub fn gaussian_plume_ground_conc_ug_m3(
         }
     };
 
-    if !sigma_y.is_finite() || sigma_y <= 0.0 || !sigma_z.is_finite() || sigma_z <= 0.0 {
+    if emission_q_gs == 0.0 {
+        return Ok(0.0);
+    }
+
+    let log_x = x.ln();
+    let log_sigma_y = cy.ln() + log_x - log_sy_denom;
+    let log_sigma_z = cz.ln() + log_x - log_sz_denom;
+    let log_pre =
+        1.0e6_f64.ln() + emission_q_gs.ln() - PI.ln() - wind_u_ms.ln() - log_sigma_y - log_sigma_z;
+    if !log_pre.is_finite() {
         return Err(inv_arg(
-            "gaussian_plume_ground_conc_ug_m3 dispersion coefficient overflow/underflow",
+            "gaussian_plume_ground_conc_ug_m3 log prefactor overflow",
         ));
     }
 
-    let denom = PI * wind_u_ms * sigma_y * sigma_z;
-    if !denom.is_finite() || denom <= 0.0 {
+    let half_y2 = if crosswind_y_m == 0.0 {
+        0.0
+    } else {
+        let log_yr = crosswind_y_m.abs().ln() - log_sigma_y;
+        if log_yr > 20.0 {
+            return Ok(0.0);
+        }
+        0.5 * (2.0 * log_yr).exp()
+    };
+
+    let half_h2 = if eff_stack_h_m == 0.0 {
+        0.0
+    } else {
+        let log_hr = eff_stack_h_m.ln() - log_sigma_z;
+        if log_hr > 20.0 {
+            return Ok(0.0);
+        }
+        0.5 * (2.0 * log_hr).exp()
+    };
+
+    let log_c = log_pre - half_y2 - half_h2;
+    if log_c < -745.0 {
+        return Ok(0.0);
+    }
+    if log_c > f64::MAX.ln() {
         return Err(inv_arg(
-            "gaussian_plume_ground_conc_ug_m3 denominator overflow/underflow",
+            "gaussian_plume_ground_conc_ug_m3 concentration overflow",
         ));
     }
 
-    let y_ratio = crosswind_y_m / sigma_y;
-    let h_ratio = eff_stack_h_m / sigma_z;
-    let exponent = -0.5 * (y_ratio * y_ratio + h_ratio * h_ratio);
-    let conc_ug_m3 = 1.0e6 * (emission_q_gs / denom) * exponent.exp();
+    let conc_ug_m3 = log_c.exp();
     ensure_finite_scalar(conc_ug_m3, 0, "gaussian_plume_ground_conc_ug_m3 output")?;
     Ok(conc_ug_m3)
 }
@@ -670,7 +844,7 @@ pub fn kessler_warm_rain_microphysics_step(
     };
 
     if dt_s == 0.0 {
-        return Ok((qv, qc, qr));
+        return Ok((qv_1, qc_1, qr));
     }
 
     // (2) Autoconversion + accretion (qc_1 -> qr)
@@ -756,9 +930,9 @@ pub fn penman_monteith_fao56_et0_mm_day(
     ensure_finite_scalar(pressure_kpa, 5, "fao56 pressure_kpa")?;
 
     if !(-100.0..=100.0).contains(&temp_c)
-        || wind_u2_ms < 0.0
+        || !(0.0..=200.0).contains(&wind_u2_ms)
         || !(0.0..=100.0).contains(&rh_percent)
-        || pressure_kpa <= 0.0
+        || !(pressure_kpa > 0.0 && pressure_kpa <= 200.0)
     {
         return Err(inv_arg(
             "penman_monteith_fao56_et0_mm_day invalid meteorological domain",
@@ -772,7 +946,7 @@ pub fn penman_monteith_fao56_et0_mm_day(
     let gamma = 0.000665 * pressure_kpa;
 
     let num = 0.408 * delta * (net_rad_mj_m2_day - soil_flux_mj_m2_day)
-        + gamma * (900.0 / (temp_c + 273.0)) * wind_u2_ms * (es - ea);
+        + gamma * (900.0 / (temp_c + 273.0)) * (wind_u2_ms * (es - ea));
     let den = delta + gamma * (1.0 + 0.34 * wind_u2_ms);
     if !num.is_finite() || !den.is_finite() || den <= 0.0 {
         return Err(inv_arg(
@@ -818,8 +992,8 @@ pub fn green_ampt_infiltration_step(
     ensure_finite_scalar(m_suction, 1, "green_ampt m_suction")?;
 
     // Solve for potential infiltration increment x = F_pot - F_0 > 0:
-    // g(x) = x - M * ln(1 + x / (F_0 + M)) - K_s * dt = 0
-    let delta_f_pot = if m_suction <= 1.0e-15 {
+    // g(x) = (F_0 / (F_0 + M)) * x + M * (r - ln(1 + r)) - K_s * dt = 0, r = x / (F_0 + M)
+    let delta_f_pot = if m_suction == 0.0 || k_dt == 0.0 {
         k_dt
     } else {
         let s_base = cum_infil_mm + m_suction;
@@ -832,18 +1006,29 @@ pub fn green_ampt_infiltration_step(
         let mut x = k_dt + init_rad.sqrt();
         ensure_finite_scalar(x, 0, "green_ampt x0")?;
 
-        for iter in 0..50 {
-            let ratio = x / s_base;
-            let g = x - m_suction * ratio.ln_1p() - k_dt;
-            let dg = (cum_infil_mm + x) / (s_base + x);
-            if !g.is_finite() || !dg.is_finite() || dg <= 0.0 {
-                return Err(inv_arg("green_ampt_infiltration_step Newton derivative failure"));
-            }
-            let step = g / dg;
-            x = if x > step { x - step } else { 0.5 * x };
-            ensure_finite_scalar(x, iter, "green_ampt Newton x")?;
-            if step.abs() <= 1.0e-13 * (1.0 + x) {
-                break;
+        if x > 0.0 {
+            let f0_frac = cum_infil_mm / s_base;
+            for iter in 0..50 {
+                let r = x / s_base;
+                let r_minus_ln1p = if r < 1.0e-4 {
+                    r * r
+                        * (0.5
+                            - r * ((1.0 / 3.0)
+                                - r * (0.25 - r * (0.2 - r * (1.0 / 6.0)))))
+                } else {
+                    r - r.ln_1p()
+                };
+                let g = (f0_frac * x + m_suction * r_minus_ln1p) - k_dt;
+                let dg = (cum_infil_mm + x) / (s_base + x);
+                if !g.is_finite() || !dg.is_finite() || dg <= 0.0 {
+                    return Err(inv_arg("green_ampt_infiltration_step Newton derivative failure"));
+                }
+                let step = g / dg;
+                x = if x > step { x - step } else { 0.5 * x };
+                ensure_finite_scalar(x, iter, "green_ampt Newton x")?;
+                if step.abs() <= 1.0e-13 * x.max(k_dt) {
+                    break;
+                }
             }
         }
         x
@@ -1273,17 +1458,24 @@ pub fn budyko_sellers_ebm_equilibrium(
         return Err(inv_arg("budyko_sellers_ebm_equilibrium invalid area weights"));
     }
 
+    let norm_weights: Vec<f64> = weights.iter().map(|&w| w / w_sum).collect();
     let mut temps = vec![init_temp_c; n_lat_zones];
     let mut weighted_abs = vec![0.0_f64; n_lat_zones];
-    let denom_zone = OLR_B + transport_gamma;
-    let omega = 0.5_f64;
+    let w_loc = if transport_gamma > 1.0e300 {
+        OLR_B / transport_gamma
+    } else {
+        OLR_B / (OLR_B + transport_gamma)
+    };
+    let w_bar = 1.0 - w_loc;
 
+    let mut converged = false;
+    let mut last_max_diff = f64::INFINITY;
     for iter in 0..max_iters {
         for i in 0..n_lat_zones {
             let alpha = smooth_ice_albedo(temps[i]);
-            weighted_abs[i] = weights[i] * q_zonal[i] * (1.0 - alpha);
+            weighted_abs[i] = norm_weights[i] * q_zonal[i] * (1.0 - alpha);
         }
-        let mean_absorbed = repro_sum_f64(&weighted_abs) / w_sum;
+        let mean_absorbed = repro_sum_f64(&weighted_abs);
         // Exact implicit rank-1 global energy balance closure for frozen albedo state:
         let t_bar_star = (mean_absorbed - OLR_A) / OLR_B;
         ensure_finite_scalar(t_bar_star, iter, "ebm t_bar_star")?;
@@ -1291,34 +1483,58 @@ pub fn budyko_sellers_ebm_equilibrium(
         let mut max_diff = 0.0_f64;
         for i in 0..n_lat_zones {
             let alpha = smooth_ice_albedo(temps[i]);
-            let t_star =
-                (q_zonal[i] * (1.0 - alpha) - OLR_A + transport_gamma * t_bar_star) / denom_zone;
+            let t_loc = (q_zonal[i] * (1.0 - alpha) - OLR_A) / OLR_B;
+            let t_star = w_loc * t_loc + w_bar * t_bar_star;
             ensure_finite_scalar(t_star, i, "ebm t_star")?;
-            let diff = (t_star - temps[i]).abs();
+            let half_diff = (0.5 * t_star - 0.5 * temps[i]).abs();
+            ensure_finite_scalar(half_diff, i, "ebm half_diff")?;
+            let diff = (2.0 * half_diff).min(f64::MAX);
             if diff > max_diff {
                 max_diff = diff;
             }
-            temps[i] = (1.0 - omega) * temps[i] + omega * t_star;
+            temps[i] = 0.5 * temps[i] + 0.5 * t_star;
         }
+        last_max_diff = max_diff;
         if max_diff < 1.0e-12 {
+            converged = true;
             break;
         }
+    }
+
+    if !converged && last_max_diff >= 1.0e-7 {
+        return Err(inv_arg(
+            "budyko_sellers_ebm_equilibrium failed to converge within max_iters",
+        ));
     }
 
     ensure_finite_slice(&temps, "ebm zonal_temps_c")?;
     let mut ice_free_w = 0.0_f64;
     for i in 0..n_lat_zones {
         if temps[i] > -10.0 {
-            ice_free_w += weights[i];
+            ice_free_w += norm_weights[i];
         }
     }
-    let ice_free_frac = checked_clamp(ice_free_w / w_sum, 0.0, 1.0, 0, "ebm ice_free_frac")?;
+    let ice_free_frac = checked_clamp(ice_free_w, 0.0, 1.0, 0, "ebm ice_free_frac")?;
     Ok((temps, ice_free_frac))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn max_nan(xs: &[f64]) -> f64 {
+        if xs.is_empty() {
+            0.0
+        } else {
+            xs.iter().copied().fold(f64::NEG_INFINITY, |acc, x| {
+                if acc.is_nan() || x.is_nan() {
+                    f64::NAN
+                } else {
+                    acc.max(x)
+                }
+            })
+        }
+    }
 
     #[test]
     fn radar_dualpol_suppresses_hail_bias_vs_marshall_palmer_zr() {
@@ -1372,6 +1588,7 @@ mod tests {
     #[test]
     fn planck_exact_roundtrip_and_noaa_split_window_sst() {
         for &(wl_um, temp_k) in &[
+            (0.1, 205.0),
             (0.55, 5778.0),
             (3.9, 295.0),
             (10.8, 288.15),
@@ -1540,8 +1757,8 @@ mod tests {
             inflow[i + 1] = q;
         }
         let outflow = muskingum_channel_routing(&inflow, 2.0, 0.2, 1.0).unwrap();
-        let peak_in = inflow.iter().copied().fold(0.0, f64::max);
-        let peak_out = outflow.iter().copied().fold(0.0, f64::max);
+        let peak_in = max_nan(&inflow);
+        let peak_out = max_nan(&outflow);
         assert!(peak_out < peak_in && peak_out > 80.0);
         let vol_in: f64 = inflow.iter().sum();
         let vol_out: f64 = outflow.iter().sum();
@@ -1589,7 +1806,7 @@ mod tests {
         let xs: Vec<f64> = (0..=200).map(|i| (i as f64) * 0.005).collect();
         let psi = munk_western_boundary_streamfunction(&xs, 0.02).unwrap();
         assert!(psi[0].abs() < 1.0e-12);
-        let psi_max = psi.iter().copied().fold(0.0, f64::max);
+        let psi_max = max_nan(&psi);
         assert!(
             psi_max > 1.08,
             "expected Munk recirculation overshoot > 1.08, got {psi_max}"
@@ -1624,6 +1841,7 @@ mod tests {
     fn adversarial_nan_and_domain_guards_reject_invalid_inputs() {
         assert!(radar_zr_and_dualpol_rainrate(f64::NAN, 1.0, 0.5).is_err());
         assert!(radar_zr_and_dualpol_rainrate(95.0, 1.0, 0.5).is_err());
+        assert!(radar_zr_and_dualpol_rainrate(40.0, 1.0, 40.5).is_err());
         assert!(doppler_velocity_unwrap_1d(&[], 25.0).is_err());
         assert!(doppler_velocity_unwrap_1d(&[1.0, f64::INFINITY], 25.0).is_err());
         assert!(planck_radiance_and_brightness_temp(0.0, 300.0, false).is_err());
@@ -1663,5 +1881,126 @@ mod tests {
         assert!(solar_toa_daily_insolation_wm2(45.0, 367, 1361.0).is_err());
         assert!(apparent_windchill_and_wbgt(f64::NAN, 50.0, 10.0, 0.0).is_err());
         assert!(budyko_sellers_ebm_equilibrium(3, 1361.0, 3.74, 15.0, 100).is_err());
+    }
+
+    #[test]
+    fn adversarial_domain_iii_earth_system_reproducers() {
+        // [III-C02] Leighton dark NOx-O3 titration without catastrophic n_inv = 1e16 + 0.5 cancellation
+        let (no, no2, o3) =
+            leighton_nox_o3_implicit_step(1.0e16, 0.5, 0.5, 0.0, 1.0e-4, 1.0, 1).unwrap();
+        assert!(
+            (0.0..1.0e-10).contains(&o3),
+            "dark O3 must titrate downward cleanly, never fabricate O3=1.0: got o3={o3}"
+        );
+        assert!((no2 - 1.0).abs() < 1.0e-10, "NO2 must rise to ~1.0, got {no2}");
+        assert!(no.is_finite() && no > 0.0);
+
+        // Pure photolysis (k == 0 => a == 0) branch
+        let (no_p, no2_p, o3_p) =
+            leighton_nox_o3_implicit_step(2.0, 4.0, 10.0, 1.0, 0.0, 1.0, 1).unwrap();
+        assert!((no2_p - 2.0).abs() < 1.0e-13);
+        assert!((no_p - 4.0).abs() < 1.0e-13);
+        assert!((o3_p - 12.0).abs() < 1.0e-13);
+
+        // [III-C03] Rodgers OEM ultra-low observation noise (2e-16, 1e-17, 1e-308) without precision-matrix overflow
+        for &se in &[2.0e-16, 1.0e-17, 1.0e-308] {
+            let oem_1d = rodgers_optimal_estimation_retrieval(
+                1,
+                1,
+                &[280.0],
+                &[25.0],
+                &[1.0],
+                &[se],
+                &[286.5],
+            )
+            .unwrap();
+            assert!((oem_1d.x_hat[0] - 286.5).abs() < 1.0e-12);
+            assert!(oem_1d.dfs_signal <= 1.0 && oem_1d.dfs_signal > 0.999_999_999_999);
+            assert!(oem_1d.posterior_std[0].is_finite() && oem_1d.posterior_std[0] <= 5.0);
+
+            let oem_3x1 = rodgers_optimal_estimation_retrieval(
+                3,
+                1,
+                &[280.0, 260.0, 240.0],
+                &[25.0, 25.0, 25.0],
+                &[0.5, 0.3, 0.2],
+                &[se],
+                &[270.0],
+            )
+            .unwrap();
+            assert!(
+                oem_3x1.dfs_signal <= 1.0 && oem_3x1.dfs_signal > 0.999_999_999,
+                "3x1 OEM DFS must stay <= 1.0 at se={se:e}, got {}",
+                oem_3x1.dfs_signal
+            );
+            assert!(oem_3x1.x_hat.iter().all(|v| v.is_finite()));
+            assert!(oem_3x1.posterior_std.iter().all(|v| v.is_finite()));
+        }
+
+        // [III-H05] Chapman z_max_km clamped to 0.0 when solar_flux_inf == 0.0 or tau0 <= 1.0
+        let (_, z_night) = chapman_ozone_production_profile(
+            &[0.0, 20.0],
+            ChapmanLayerConfig {
+                scale_height_km: 7.5,
+                surface_n0_cm3: 5.0e18,
+                sigma_abs_cm2: 1.0e-22,
+                solar_flux_inf: 0.0,
+                zenith_deg: 0.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(z_night, 0.0);
+        let (_, z_thin) = chapman_ozone_production_profile(
+            &[0.0, 10.0],
+            ChapmanLayerConfig {
+                scale_height_km: 7.5,
+                surface_n0_cm3: 1.0e12,
+                sigma_abs_cm2: 1.0e-22,
+                solar_flux_inf: 1.0e13,
+                zenith_deg: 0.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(z_thin, 0.0);
+
+        // [III-H05] Gaussian plume log-space underflow, zero emission, and lowercase stability class
+        assert_eq!(
+            gaussian_plume_ground_conc_ug_m3(1.0e-150, 0.0, 10.0, 4.0, 50.0, 'D').unwrap(),
+            0.0
+        );
+        assert_eq!(
+            gaussian_plume_ground_conc_ug_m3(1.0e-150, 0.0, 0.0, 4.0, 0.0, 'd').unwrap(),
+            0.0
+        );
+        assert!(gaussian_plume_ground_conc_ug_m3(100.0, 0.0, 0.0, 4.0, 10.0, 'z').is_err());
+        let c_upper = gaussian_plume_ground_conc_ug_m3(500.0, 25.0, 15.0, 3.5, 40.0, 'C').unwrap();
+        let c_lower = gaussian_plume_ground_conc_ug_m3(500.0, 25.0, 15.0, 3.5, 40.0, 'c').unwrap();
+        assert!((c_upper - c_lower).abs() < 1.0e-12);
+
+        // [III-H07] Doppler fold precision limit, FAO-56 bounds, Green-Ampt tiny-r series, Budyko-Sellers guards
+        assert!(doppler_velocity_unwrap_1d(&[0.0, 1.0e20], 1.0).is_err());
+        assert!(penman_monteith_fao56_et0_mm_day(10.0, 0.0, 20.0, 250.0, 50.0, 101.3).is_err());
+        assert!(penman_monteith_fao56_et0_mm_day(10.0, 0.0, 20.0, 2.0, 50.0, 250.0).is_err());
+        assert!(penman_monteith_fao56_et0_mm_day(10.0, 0.0, 20.0, 200.0, 100.0, 101.3).is_ok());
+
+        let (_, df_tiny, _) =
+            green_ampt_infiltration_step(0.0, 1.0e-8, 100.0, 0.5, 1.0, 1.0e-4).unwrap();
+        let expected_tiny = (2.0 * 50.0 * 1.0e-12_f64).sqrt();
+        assert!(
+            ((df_tiny - expected_tiny) / expected_tiny).abs() < 1.0e-5,
+            "Green-Ampt tiny-r Newton failed: got {df_tiny:e}, expected {expected_tiny:e}"
+        );
+
+        let (t_iso, _) =
+            budyko_sellers_ebm_equilibrium(12, 1361.0, 1.0e308, 15.0, 200).unwrap();
+        assert!((t_iso[0] - t_iso[6]).abs() < 1.0e-9);
+        assert!(budyko_sellers_ebm_equilibrium(12, 1361.0, 3.74, 250.0, 1).is_err());
+
+        // [III-L12] Kessler dt_s == 0.0 preserves saturation adjustment
+        let (qv_s, qc_s, qr_s) =
+            kessler_warm_rain_microphysics_step(0.018, 0.001, 0.002, 0.012, 0.0).unwrap();
+        assert!((qv_s - 0.012).abs() < 1.0e-15);
+        assert!((qc_s - 0.007).abs() < 1.0e-15);
+        assert!((qr_s - 0.002).abs() < 1.0e-15);
     }
 }

@@ -1,4 +1,4 @@
-/* Strict C99 ABI integration & adversarial test for `libmetml_ffi` (rust-metml v0.8). */
+/* Strict C99 ABI integration & adversarial test for `libmetml_ffi` (rust-metml v0.9). */
 #include "../include/axiom_metml.h"
 
 #include <assert.h>
@@ -9,7 +9,7 @@
 
 int main(void) {
     uint32_t ver = axiom_abi_version();
-    assert(ver == AXIOM_ABI_VERSION_0_8);
+    assert(ver == AXIOM_ABI_VERSION_0_9);
 
     char isa_buf[128];
     int32_t isa_len = axiom_active_simd_isa(isa_buf, sizeof(isa_buf));

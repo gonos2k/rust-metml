@@ -331,8 +331,8 @@ fn p119_lorenz63_chaos_predictability_horizon() -> UseCaseResult {
 fn p120_enso_recharge_oscillator_cycle() -> UseCaseResult {
     // Start in warm El Niño (+1.8 K SST anomaly, +0.5 thermocline), evolve 48 months (dt=0.5 mo, 96 steps)
     let traj = enso_recharge_oscillator_integrate(1.8, 0.5, 0.5, 96);
-    let min_t = traj.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
-    let max_t = traj.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+    let min_t = super::min_nan_f64(traj.iter().map(|p| p.0));
+    let max_t = super::max_nan_f64(traj.iter().map(|p| p.0));
     // Must swing from El Niño (+1.8 K) into La Niña (< -0.8 K) due to thermocline discharge!
     let ok = max_t >= 1.8 && min_t < -0.8;
     UseCaseResult::new(

@@ -5,6 +5,7 @@
 //! iterative explicit stacks, and full non-finite / overflow adversarial hardening.
 
 use crate::policy::{AxiomError, AxiomResult};
+use crate::repro::DoubleDouble;
 use core::cmp::Ordering;
 
 const MAX_FENWICK_LEN: usize = 16_000_000;
@@ -57,34 +58,86 @@ fn canonical_zero(v: f64) -> f64 {
     }
 }
 
-/// 2D signed cross product `(a - o) x (b - o)` with automatic scale fallback on extreme coordinates.
 #[inline]
-fn cross2d(o: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
-    let dx1 = a.0 - o.0;
-    let dy1 = a.1 - o.1;
-    let dx2 = b.0 - o.0;
-    let dy2 = b.1 - o.1;
-    let c = dx1 * dy2 - dy1 * dx2;
-    if c.is_finite() {
-        return c;
+fn frexp_f64(x: f64) -> (f64, i32) {
+    if x == 0.0 {
+        return (0.0, 0);
     }
-    let scale = o
-        .0
-        .abs()
-        .max(o.1.abs())
-        .max(a.0.abs())
-        .max(a.1.abs())
-        .max(b.0.abs())
-        .max(b.1.abs());
-    if scale == 0.0 {
+    let mut bits = x.to_bits();
+    let sign = bits & 0x8000_0000_0000_0000;
+    let mut exp = ((bits >> 52) & 0x7FF) as i32;
+    if exp == 0 {
+        // Subnormal: multiply by 2^64 to normalize without mantissa rounding.
+        let norm = x * 18_446_744_073_709_551_616.0;
+        bits = norm.to_bits();
+        exp = ((bits >> 52) & 0x7FF) as i32 - 64;
+    }
+    let m_bits = sign | 0x3FE0_0000_0000_0000 | (bits & 0x000F_FFFF_FFFF_FFFF);
+    (f64::from_bits(m_bits), exp - 1022)
+}
+
+#[inline]
+fn ldexp_neg_f64(mut x: f64, mut neg_shift: i32) -> f64 {
+    if neg_shift < -1074 || x == 0.0 {
         return 0.0;
     }
-    let inv = 1.0 / scale;
-    let sdx1 = a.0 * inv - o.0 * inv;
-    let sdy1 = a.1 * inv - o.1 * inv;
-    let sdx2 = b.0 * inv - o.0 * inv;
-    let sdy2 = b.1 * inv - o.1 * inv;
-    sdx1 * sdy2 - sdy1 * sdx2
+    while neg_shift < 0 {
+        let step = neg_shift.max(-512);
+        let factor = f64::from_bits(((1023 + step) as u64) << 52);
+        x *= factor;
+        neg_shift -= step;
+    }
+    x
+}
+
+/// Pure orientation predicate for `(a - o) x (b - o)` immune to extreme anisotropic axis scales
+/// (e.g. `sx = 1e308`, `sy = 1e-10` or subnormals).
+#[inline]
+fn cross2d_orient(o: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let mut dx1 = a.0 - o.0;
+    let mut dy1 = a.1 - o.1;
+    let mut dx2 = b.0 - o.0;
+    let mut dy2 = b.1 - o.1;
+    if dx1.is_finite() && dy1.is_finite() && dx2.is_finite() && dy2.is_finite() {
+        let p1 = dx1 * dy2;
+        let p2 = dy1 * dx2;
+        let c = p1 - p2;
+        let prod_bound = dx1.abs().max(dx2.abs()) * dy1.abs().max(dy2.abs());
+        if c.is_finite() && p1.is_finite() && p2.is_finite() && prod_bound >= 1e-280 {
+            return c;
+        }
+    }
+
+    let sx = o.0.abs().max(a.0.abs()).max(b.0.abs());
+    let sy = o.1.abs().max(a.1.abs()).max(b.1.abs());
+    if sx == 0.0 || sy == 0.0 {
+        return 0.0;
+    }
+    if !dx1.is_finite() || !dx2.is_finite() {
+        dx1 = (a.0 / sx) - (o.0 / sx);
+        dx2 = (b.0 / sx) - (o.0 / sx);
+    }
+    if !dy1.is_finite() || !dy2.is_finite() {
+        dy1 = (a.1 / sy) - (o.1 / sy);
+        dy2 = (b.1 / sy) - (o.1 / sy);
+    }
+
+    let (mx1, ex1) = frexp_f64(dx1);
+    let (my2, ey2) = frexp_f64(dy2);
+    let (my1, ey1) = frexp_f64(dy1);
+    let (mx2, ex2) = frexp_f64(dx2);
+    let p1 = mx1 * my2;
+    let p2 = my1 * mx2;
+    if p1 == 0.0 {
+        return -p2;
+    }
+    if p2 == 0.0 {
+        return p1;
+    }
+    let e1 = ex1 + ey2;
+    let e2 = ey1 + ex2;
+    let e_max = e1.max(e2);
+    ldexp_neg_f64(p1, e1 - e_max) - ldexp_neg_f64(p2, e2 - e_max)
 }
 
 #[inline]
@@ -97,8 +150,7 @@ fn dist2d(a: (f64, f64), b: (f64, f64)) -> f64 {
     if scale == 0.0 {
         return 0.0;
     }
-    let inv = 1.0 / scale;
-    ((a.0 * inv - b.0 * inv).hypot(a.1 * inv - b.1 * inv)) * scale
+    ((a.0 / scale - b.0 / scale).hypot(a.1 / scale - b.1 / scale)) * scale
 }
 
 #[inline]
@@ -138,7 +190,8 @@ pub fn convex_hull_monotone_chain(points: &[(f64, f64)]) -> AxiomResult<Vec<(f64
 
     let mut lower: Vec<(f64, f64)> = Vec::with_capacity(pts.len());
     for &p in &pts {
-        while lower.len() >= 2 && cross2d(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0
+        while lower.len() >= 2
+            && cross2d_orient(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0
         {
             lower.pop();
         }
@@ -147,7 +200,8 @@ pub fn convex_hull_monotone_chain(points: &[(f64, f64)]) -> AxiomResult<Vec<(f64
 
     let mut upper: Vec<(f64, f64)> = Vec::with_capacity(pts.len());
     for &p in pts.iter().rev() {
-        while upper.len() >= 2 && cross2d(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0
+        while upper.len() >= 2
+            && cross2d_orient(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0
         {
             upper.pop();
         }
@@ -231,20 +285,58 @@ fn point_on_segment(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> bool {
     if p == a || p == b {
         return true;
     }
-    let len_ab = dist2d(a, b);
-    if len_ab == 0.0 || !len_ab.is_finite() {
+    let raw_max = a
+        .0
+        .abs()
+        .max(a.1.abs())
+        .max(b.0.abs())
+        .max(b.1.abs())
+        .max(p.0.abs())
+        .max(p.1.abs());
+    if raw_max == 0.0 || !raw_max.is_finite() {
         return false;
     }
-    let tol = 16.0 * f64::EPSILON * len_ab;
-    let min_x = a.0.min(b.0) - tol;
-    let max_x = a.0.max(b.0) + tol;
-    let min_y = a.1.min(b.1) - tol;
-    let max_y = a.1.max(b.1) + tol;
-    if p.0 < min_x || p.0 > max_x || p.1 < min_y || p.1 > max_y {
+
+    // Power-of-2 shared normalization preserves full 53-bit differences without division rounding.
+    let (sa, sb, sp) = if raw_max < f64::MIN_POSITIVE {
+        let boost = 18_446_744_073_709_551_616.0; // 2^64
+        let boosted_max = raw_max * boost;
+        let sc = f64::from_bits(boosted_max.to_bits() & 0x7FF0_0000_0000_0000);
+        (
+            ((a.0 * boost) / sc, (a.1 * boost) / sc),
+            ((b.0 * boost) / sc, (b.1 * boost) / sc),
+            ((p.0 * boost) / sc, (p.1 * boost) / sc),
+        )
+    } else {
+        let sc = f64::from_bits(raw_max.to_bits() & 0x7FF0_0000_0000_0000);
+        ((a.0 / sc, a.1 / sc), (b.0 / sc, b.1 / sc), (p.0 / sc, p.1 / sc))
+    };
+
+    let sdx1 = sb.0 - sa.0;
+    let sdy1 = sb.1 - sa.1;
+    let sdx2 = sp.0 - sa.0;
+    let sdy2 = sp.1 - sa.1;
+    let slen_ab = sdx1.hypot(sdy1);
+    if slen_ab == 0.0 || !slen_ab.is_finite() {
         return false;
     }
-    let perp = (cross2d(a, b, p) / len_ab).abs();
-    perp <= tol
+
+    // Dot projection check: 0 <= (p - a) . (b - a) <= |b - a|^2 within ULP slack.
+    let ux = sdx1 / slen_ab;
+    let uy = sdy1 / slen_ab;
+    let proj = sdx2 * ux + sdy2 * uy;
+    let proj_slack = 16.0 * f64::EPSILON * slen_ab;
+    if proj < -proj_slack || proj > slen_ab + proj_slack {
+        return false;
+    }
+
+    let p1 = sdx1 * sdy2;
+    let p2 = sdy1 * sdx2;
+    let err_floor = sdx1.abs() * (sp.1.abs() + sa.1.abs())
+        + sdy2.abs() * (sb.0.abs() + sa.0.abs())
+        + sdy1.abs() * (sp.0.abs() + sa.0.abs())
+        + sdx2.abs() * (sb.1.abs() + sa.1.abs());
+    (p1 - p2).abs() <= 16.0 * f64::EPSILON * (p1.abs() + p2.abs() + err_floor)
 }
 
 /// Winding-number point-in-polygon test returning `true` for strictly interior and boundary points.
@@ -271,10 +363,10 @@ pub fn point_in_polygon_winding(poly: &[(f64, f64)], pt: (f64, f64)) -> AxiomRes
             return Ok(true);
         }
         if a.1 <= pt.1 {
-            if b.1 > pt.1 && cross2d(a, b, pt) > 0.0 {
+            if b.1 > pt.1 && cross2d_orient(a, b, pt) > 0.0 {
                 winding += 1;
             }
-        } else if b.1 <= pt.1 && cross2d(a, b, pt) < 0.0 {
+        } else if b.1 <= pt.1 && cross2d_orient(a, b, pt) < 0.0 {
             winding -= 1;
         }
     }
@@ -318,6 +410,41 @@ fn clean_polygon_ring(ring: &[(f64, f64)]) -> Vec<(f64, f64)> {
     out
 }
 
+#[inline]
+fn unit_edge(a: (f64, f64), b: (f64, f64)) -> Option<(f64, f64)> {
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    let len = dx.hypot(dy);
+    if len.is_finite() && len > 0.0 {
+        let ux = dx / len;
+        let uy = dy / len;
+        if ux.is_finite() && uy.is_finite() {
+            return Some((ux, uy));
+        }
+    }
+    let scale = a.0.abs().max(a.1.abs()).max(b.0.abs()).max(b.1.abs());
+    if scale == 0.0 || !scale.is_finite() {
+        return None;
+    }
+    let sdx = (b.0 / scale) - (a.0 / scale);
+    let sdy = (b.1 / scale) - (a.1 / scale);
+    let slen = sdx.hypot(sdy);
+    if !slen.is_finite() || slen == 0.0 {
+        return None;
+    }
+    Some((sdx / slen, sdy / slen))
+}
+
+#[inline]
+fn scaled_diff(u: f64, v: f64, sc: f64) -> f64 {
+    let d = u - v;
+    if d.is_finite() {
+        d / sc
+    } else {
+        (u / sc) - (v / sc)
+    }
+}
+
 /// Clips `subject` polygon against a convex counter-clockwise `clip_ccw` polygon.
 pub fn sutherland_hodgman_clip_convex(
     subject: &[(f64, f64)],
@@ -342,34 +469,103 @@ pub fn sutherland_hodgman_clip_convex(
         "non-finite clip_ccw vertex in sutherland_hodgman_clip_convex",
     )?;
 
-    let clip = clean_polygon_ring(clip_ccw);
-    if clip.len() < 3 {
-        return Err(inv_arg(
-            "sutherland_hodgman_clip_convex clip_ccw has fewer than 3 distinct vertices",
-        ));
+    // Reject explicit zero-length edges in raw `clip_ccw` and validate turns before stripping 0-deg collinear vertices.
+    let mut clip: Vec<(f64, f64)> = clip_ccw.to_vec();
+    for i in 0..clip.len() {
+        if unit_edge(clip[i], clip[(i + 1) % clip.len()]).is_none() {
+            return Err(inv_arg(
+                "sutherland_hodgman_clip_convex clip_ccw contains zero-length edge",
+            ));
+        }
     }
 
-    // Validate clip_ccw is CCW (positive signed area) and convex.
-    let (cx0, cy0) = clip[0];
-    let mut twice_signed = 0.0_f64;
+    let turn_tol = 64.0 * f64::EPSILON;
     for i in 0..clip.len() {
         let prev = clip[(i + clip.len() - 1) % clip.len()];
         let curr = clip[i];
         let next = clip[(i + 1) % clip.len()];
-        let turn = cross2d(prev, curr, next);
-        let e1 = dist2d(prev, curr);
-        let e2 = dist2d(curr, next);
-        let tol = 64.0 * f64::EPSILON * (e1 * e2).max(1.0);
-        if turn < -tol {
+        let u1 = unit_edge(prev, curr).ok_or_else(|| {
+            inv_arg("sutherland_hodgman_clip_convex clip_ccw contains zero-length edge")
+        })?;
+        let u2 = unit_edge(curr, next).ok_or_else(|| {
+            inv_arg("sutherland_hodgman_clip_convex clip_ccw contains zero-length edge")
+        })?;
+        let turn_unit = u1.0 * u2.1 - u1.1 * u2.0;
+        let dot_unit = u1.0 * u2.0 + u1.1 * u2.1;
+        if turn_unit < -turn_tol {
             return Err(inv_arg(
                 "sutherland_hodgman_clip_convex requires convex CCW clip polygon",
             ));
         }
-        twice_signed += (curr.0 - cx0) * (next.1 - cy0) - (next.0 - cx0) * (curr.1 - cy0);
+        if turn_unit.abs() <= turn_tol && dot_unit <= 0.0 {
+            return Err(inv_arg(
+                "sutherland_hodgman_clip_convex clip_ccw contains 180-degree edge reversal",
+            ));
+        }
     }
-    if !twice_signed.is_finite() || 0.5 * twice_signed <= 1e-15 {
+
+    // Strip redundant 0-degree collinear vertices (`|turn_unit| <= 64*EPS` and `dot_unit > 0`).
+    loop {
+        if clip.len() < 3 {
+            return Err(inv_arg(
+                "sutherland_hodgman_clip_convex clip_ccw degenerates to fewer than 3 non-collinear vertices",
+            ));
+        }
+        let mut remove_idx = None;
+        for i in 0..clip.len() {
+            let prev = clip[(i + clip.len() - 1) % clip.len()];
+            let curr = clip[i];
+            let next = clip[(i + 1) % clip.len()];
+            let u1 = unit_edge(prev, curr).ok_or_else(|| {
+                inv_arg("sutherland_hodgman_clip_convex clip_ccw contains zero-length edge")
+            })?;
+            let u2 = unit_edge(curr, next).ok_or_else(|| {
+                inv_arg("sutherland_hodgman_clip_convex clip_ccw contains zero-length edge")
+            })?;
+            let turn_unit = u1.0 * u2.1 - u1.1 * u2.0;
+            let dot_unit = u1.0 * u2.0 + u1.1 * u2.1;
+            if turn_unit < -turn_tol || (turn_unit.abs() <= turn_tol && dot_unit <= 0.0) {
+                return Err(inv_arg(
+                    "sutherland_hodgman_clip_convex requires convex CCW clip polygon",
+                ));
+            }
+            if turn_unit.abs() <= turn_tol && dot_unit > 0.0 {
+                remove_idx = Some(i);
+                break;
+            }
+        }
+        if let Some(idx) = remove_idx {
+            clip.remove(idx);
+        } else {
+            break;
+        }
+    }
+
+    let mut edges = Vec::with_capacity(clip.len());
+    for i in 0..clip.len() {
+        let u = unit_edge(clip[i], clip[(i + 1) % clip.len()]).ok_or_else(|| {
+            inv_arg("sutherland_hodgman_clip_convex clip_ccw contains zero-length edge")
+        })?;
+        edges.push(u);
+    }
+
+    let mut total_turn = 0.0_f64;
+    for i in 0..clip.len() {
+        let u1 = edges[(i + clip.len() - 1) % clip.len()];
+        let u2 = edges[i];
+        let turn_unit = u1.0 * u2.1 - u1.1 * u2.0;
+        let dot_unit = u1.0 * u2.0 + u1.1 * u2.1;
+        if turn_unit < -turn_tol || (turn_unit.abs() <= turn_tol && dot_unit <= 0.0) {
+            return Err(inv_arg(
+                "sutherland_hodgman_clip_convex requires convex CCW clip polygon",
+            ));
+        }
+        total_turn += turn_unit.atan2(dot_unit);
+    }
+    let two_pi = 2.0 * core::f64::consts::PI;
+    if !total_turn.is_finite() || (total_turn - two_pi).abs() > 1e-6 {
         return Err(inv_arg(
-            "sutherland_hodgman_clip_convex requires CCW clip polygon with positive area",
+            "sutherland_hodgman_clip_convex requires simple convex CCW clip polygon (winding number 1)",
         ));
     }
 
@@ -378,7 +574,7 @@ pub fn sutherland_hodgman_clip_convex(
         return Ok(Vec::new());
     }
 
-    for i in 0..clip.len() {
+    for (i, &u_ab) in edges.iter().enumerate() {
         let a = clip[i];
         let b = clip[(i + 1) % clip.len()];
         let input = output;
@@ -387,34 +583,64 @@ pub fn sutherland_hodgman_clip_convex(
         }
         let mut next_poly = Vec::with_capacity(input.len() + 2);
         let mut s = input[input.len() - 1];
-        let mut d_s = cross2d(a, b, s);
+        let mut s_in = cross2d_orient(a, b, s) >= 0.0;
 
         for &e in &input {
-            let d_e = cross2d(a, b, e);
-            let s_in = d_s >= 0.0;
-            let e_in = d_e >= 0.0;
+            let e_in = cross2d_orient(a, b, e) >= 0.0;
             if s_in && e_in {
                 next_poly.push(e);
-            } else if s_in && !e_in {
-                let denom = d_s - d_e;
-                if denom > 0.0 {
-                    let t = (d_s / denom).clamp(0.0, 1.0);
-                    let ix = s.0 + t * (e.0 - s.0);
-                    let iy = s.1 + t * (e.1 - s.1);
-                    next_poly.push((ix, iy));
+            } else if s_in != e_in {
+                let sc = a
+                    .0
+                    .abs()
+                    .max(a.1.abs())
+                    .max(b.0.abs())
+                    .max(b.1.abs())
+                    .max(s.0.abs())
+                    .max(s.1.abs())
+                    .max(e.0.abs())
+                    .max(e.1.abs())
+                    .max(1.0);
+                let d_s = u_ab.0 * scaled_diff(s.1, a.1, sc) - u_ab.1 * scaled_diff(s.0, a.0, sc);
+                let d_e = u_ab.0 * scaled_diff(e.1, a.1, sc) - u_ab.1 * scaled_diff(e.0, a.0, sc);
+                let ad_s = d_s.abs();
+                let ad_e = d_e.abs();
+                let denom = ad_s + ad_e;
+                let (ix, iy) = if denom > 0.0 && denom.is_finite() {
+                    let t = (ad_s / denom).clamp(0.0, 1.0);
+                    let one_minus_t = if t < 0.5 {
+                        1.0 - t
+                    } else {
+                        (ad_e / denom).clamp(0.0, 1.0)
+                    };
+                    let mut rx = (one_minus_t * s.0 + t * e.0).clamp(s.0.min(e.0), s.0.max(e.0));
+                    let mut ry = (one_minus_t * s.1 + t * e.1).clamp(s.1.min(e.1), s.1.max(e.1));
+                    let nx = -u_ab.1;
+                    let ny = u_ab.0;
+                    let dxm = rx - a.0;
+                    let dym = ry - a.1;
+                    if dxm.is_finite() && dym.is_finite() {
+                        let dn = dxm * nx + dym * ny;
+                        if dn.is_finite() {
+                            let cx = rx - dn * nx;
+                            let cy = ry - dn * ny;
+                            if cx.is_finite() && cy.is_finite() {
+                                rx = cx.clamp(s.0.min(e.0), s.0.max(e.0));
+                                ry = cy.clamp(s.1.min(e.1), s.1.max(e.1));
+                            }
+                        }
+                    }
+                    (rx, ry)
+                } else {
+                    (0.5 * s.0 + 0.5 * e.0, 0.5 * s.1 + 0.5 * e.1)
+                };
+                next_poly.push((ix, iy));
+                if e_in {
+                    next_poly.push(e);
                 }
-            } else if !s_in && e_in {
-                let denom = d_e - d_s;
-                if denom > 0.0 {
-                    let t = ((-d_s) / denom).clamp(0.0, 1.0);
-                    let ix = s.0 + t * (e.0 - s.0);
-                    let iy = s.1 + t * (e.1 - s.1);
-                    next_poly.push((ix, iy));
-                }
-                next_poly.push(e);
             }
             s = e;
-            d_s = d_e;
+            s_in = e_in;
         }
 
         ensure_finite_points(
@@ -672,13 +898,13 @@ impl KdTree2D {
             }
             let node = self.nodes[node_idx];
             let d = dist2d(node.pt, query);
-            if !d.is_finite() {
+            if d.is_nan() {
                 return Err(non_finite(
                     node.orig_idx,
-                    "distance overflow in KdTree2D::nearest",
+                    "NaN distance in KdTree2D::nearest",
                 ));
             }
-            if d < best_dist || (d == best_dist && node.orig_idx < best_idx) {
+            if d.is_finite() && (d < best_dist || (d == best_dist && node.orig_idx < best_idx)) {
                 best_dist = d;
                 best_idx = node.orig_idx;
                 best_pt = node.pt;
@@ -686,9 +912,8 @@ impl KdTree2D {
 
             let q_coord = if node.axis == 0 { query.0 } else { query.1 };
             let n_coord = if node.axis == 0 { node.pt.0 } else { node.pt.1 };
-            let diff = q_coord - n_coord;
-            let plane_dist = diff.abs();
-            let (near, far) = if diff <= 0.0 {
+            let plane_dist = (q_coord - n_coord).abs();
+            let (near, far) = if q_coord <= n_coord {
                 (node.left, node.right)
             } else {
                 (node.right, node.left)
@@ -702,6 +927,13 @@ impl KdTree2D {
             if let Some(near_idx) = near {
                 stack.push((near_idx, 0.0));
             }
+        }
+
+        if !best_dist.is_finite() || best_idx == usize::MAX {
+            return Err(non_finite(
+                0,
+                "nearest neighbor distance overflow in KdTree2D::nearest",
+            ));
         }
 
         Ok((best_idx, best_pt, best_dist))
@@ -729,10 +961,10 @@ impl KdTree2D {
         while let Some(node_idx) = stack.pop() {
             let node = self.nodes[node_idx];
             let d = dist2d(node.pt, query);
-            if !d.is_finite() {
+            if d.is_nan() {
                 return Err(non_finite(
                     node.orig_idx,
-                    "distance overflow in KdTree2D::radius_search",
+                    "NaN distance in KdTree2D::radius_search",
                 ));
             }
             if d <= radius {
@@ -799,6 +1031,13 @@ pub fn voronoi_idw_natural_interp(
     ensure_finite_slice(values, "non-finite value in voronoi_idw_natural_interp")?;
     ensure_finite_points(queries, "non-finite query in voronoi_idw_natural_interp")?;
 
+    let mut max_coord = 0.0_f64;
+    for &(x, y) in sites.iter().chain(queries.iter()) {
+        max_coord = max_coord.max(x.abs()).max(y.abs());
+    }
+    let use_quarter_scale = max_coord > 1e300;
+    let use_subnorm_boost = max_coord > 0.0 && max_coord < 1e-290;
+
     let m = sites.len();
     let mut cell_indices = Vec::with_capacity(queries.len());
     let mut interp_values = Vec::with_capacity(queries.len());
@@ -807,11 +1046,30 @@ pub fn voronoi_idw_natural_interp(
     for (q_idx, &q) in queries.iter().enumerate() {
         let mut nearest_idx = 0usize;
         let mut min_dist = f64::INFINITY;
-        let mut zero_sum = 0.0_f64;
+        let mut zero_mean = 0.0_f64;
         let mut zero_cnt = 0usize;
 
         for (i, &s) in sites.iter().enumerate() {
-            let d = dist2d(q, s);
+            let d = if use_quarter_scale {
+                let raw_dx = q.0 - s.0;
+                let dx = if raw_dx.is_finite() {
+                    0.25 * raw_dx
+                } else {
+                    0.25 * q.0 - 0.25 * s.0
+                };
+                let raw_dy = q.1 - s.1;
+                let dy = if raw_dy.is_finite() {
+                    0.25 * raw_dy
+                } else {
+                    0.25 * q.1 - 0.25 * s.1
+                };
+                dx.hypot(dy)
+            } else if use_subnorm_boost {
+                const BOOST: f64 = 1_267_650_600_228_229_401_496_703_205_376.0; // 2^100
+                ((q.0 * BOOST) - (s.0 * BOOST)).hypot((q.1 * BOOST) - (s.1 * BOOST))
+            } else {
+                dist2d(q, s)
+            };
             if !d.is_finite() {
                 return Err(non_finite(
                     q_idx,
@@ -824,29 +1082,39 @@ pub fn voronoi_idw_natural_interp(
                 nearest_idx = i;
             }
             if d == 0.0 {
-                zero_sum += values[i];
                 zero_cnt += 1;
+                let nf = zero_cnt as f64;
+                let diff = values[i] - zero_mean;
+                zero_mean = if diff.is_finite() {
+                    zero_mean + diff / nf
+                } else {
+                    ((nf - 1.0) / nf) * zero_mean + values[i] / nf
+                };
             }
         }
 
         cell_indices.push(nearest_idx);
 
         let val = if zero_cnt > 0 {
-            zero_sum / (zero_cnt as f64)
+            zero_mean
         } else {
             // Factor out min_dist^(-power): relative weights (min_dist / d_i)^power lie in [0, 1]
-            // with w_{nearest} == 1.0, preventing both 1/0 overflow and 0/0 underflow.
-            let mut sum_w = 0.0_f64;
-            for &d in &dists {
-                let ratio = min_dist / d;
-                sum_w += ratio.powf(power);
-            }
-            let mut acc = 0.0_f64;
+            // with w_{nearest} == 1.0, accumulated via West's weighted Welford online mean.
+            let mut cum_w = 0.0_f64;
+            let mut mean = 0.0_f64;
             for (&d, &v) in dists.iter().zip(values) {
-                let w = (min_dist / d).powf(power) / sum_w;
-                acc += w * v;
+                let w = (min_dist / d).powf(power);
+                if w > 0.0 {
+                    cum_w += w;
+                    let diff = v - mean;
+                    mean = if diff.is_finite() {
+                        mean + (w / cum_w) * diff
+                    } else {
+                        ((cum_w - w) / cum_w) * mean + (w / cum_w) * v
+                    };
+                }
             }
-            acc
+            mean
         };
 
         if !val.is_finite() {
@@ -865,11 +1133,11 @@ pub fn voronoi_idw_natural_interp(
 // 8. FenwickTreeF64 (Binary Indexed Tree) & SegmentTreeMinMax
 // ============================================================================
 
-/// 1D Binary Indexed Tree (Fenwick Tree) over `f64` with non-finite and bounds guards.
+/// 1D Binary Indexed Tree (Fenwick Tree) over `f64` backed by `DoubleDouble` nodes and LCA range traversal.
 #[derive(Debug, Clone)]
 pub struct FenwickTreeF64 {
     n: usize,
-    bit: Vec<f64>,
+    bit: Vec<DoubleDouble>,
 }
 
 impl FenwickTreeF64 {
@@ -880,7 +1148,7 @@ impl FenwickTreeF64 {
         }
         Ok(Self {
             n,
-            bit: vec![0.0; n + 1],
+            bit: vec![DoubleDouble::from_f64(0.0); n + 1],
         })
     }
 
@@ -893,21 +1161,10 @@ impl FenwickTreeF64 {
             return Err(non_finite(idx, "non-finite delta in FenwickTreeF64::add"));
         }
 
-        // Pre-validate touched nodes so an overflow never leaves partial mutations.
-        let mut check_i = idx + 1;
-        while check_i <= self.n {
-            if !(self.bit[check_i] + delta).is_finite() {
-                return Err(non_finite(
-                    idx,
-                    "accumulator overflow in FenwickTreeF64::add",
-                ));
-            }
-            check_i += check_i & check_i.wrapping_neg();
-        }
-
+        let d_dd = DoubleDouble::from_f64(delta);
         let mut i = idx + 1;
         while i <= self.n {
-            self.bit[i] += delta;
+            self.bit[i] = self.bit[i].add_dd(d_dd);
             i += i & i.wrapping_neg();
         }
         Ok(())
@@ -918,12 +1175,13 @@ impl FenwickTreeF64 {
         if len > self.n {
             return Err(inv_arg("FenwickTreeF64::prefix_sum len out of bounds"));
         }
-        let mut sum = 0.0_f64;
+        let mut acc = DoubleDouble::from_f64(0.0);
         let mut i = len;
         while i > 0 {
-            sum += self.bit[i];
+            acc = acc.add_dd(self.bit[i]);
             i &= i - 1;
         }
+        let sum = acc.to_f64();
         if !sum.is_finite() {
             return Err(non_finite(
                 len,
@@ -933,7 +1191,8 @@ impl FenwickTreeF64 {
         Ok(sum)
     }
 
-    /// Computes range sum over half-open interval `[l, r)` (`0 <= l <= r <= n`).
+    /// Computes range sum over half-open interval `[l, r)` (`0 <= l <= r <= n`)
+    /// by traversing `r` and `l` only down to their BIT lowest common ancestor (LCA).
     pub fn range_sum(&self, l: usize, r: usize) -> AxiomResult<f64> {
         if l > r || r > self.n {
             return Err(inv_arg("FenwickTreeF64::range_sum invalid range"));
@@ -941,7 +1200,23 @@ impl FenwickTreeF64 {
         if l == r {
             return Ok(0.0);
         }
-        let diff = self.prefix_sum(r)? - self.prefix_sum(l)?;
+        let mut acc = DoubleDouble::from_f64(0.0);
+        let mut ir = r;
+        let mut il = l;
+        while ir != il {
+            if ir > il {
+                acc = acc.add_dd(self.bit[ir]);
+                ir &= ir - 1;
+            } else {
+                let neg = DoubleDouble {
+                    hi: -self.bit[il].hi,
+                    lo: -self.bit[il].lo,
+                };
+                acc = acc.add_dd(neg);
+                il &= il - 1;
+            }
+        }
+        let diff = acc.to_f64();
         if !diff.is_finite() {
             return Err(non_finite(
                 l,
@@ -1247,9 +1522,36 @@ pub fn bwt_rle_decode(primary_idx: usize, runs: &[(u8, usize)]) -> AxiomResult<V
 
     let mut out = vec![0u8; n];
     let mut row = primary_idx;
-    for pos in (0..n).rev() {
+    let mut cycle_len = 0usize;
+    for step in 0..n {
+        let pos = n - 1 - step;
         out[pos] = l_col[row];
         row = lf[row];
+        if cycle_len == 0 && row == primary_idx {
+            cycle_len = step + 1;
+        }
+    }
+
+    if row != primary_idx || cycle_len == 0 {
+        return Err(inv_arg(
+            "bwt_rle_decode invalid BWT column: LF walk does not close at primary_idx",
+        ));
+    }
+    if cycle_len < n {
+        let k = n / cycle_len;
+        if !n.is_multiple_of(cycle_len) || !primary_idx.is_multiple_of(k) {
+            return Err(inv_arg(
+                "bwt_rle_decode invalid BWT column: disconnected LF cycles or unaligned periodic primary_idx",
+            ));
+        }
+        for block in l_col.chunks_exact(k) {
+            let b0 = block[0];
+            if block.iter().any(|&b| b != b0) {
+                return Err(inv_arg(
+                    "bwt_rle_decode invalid periodic BWT block structure",
+                ));
+            }
+        }
     }
 
     Ok(out)
@@ -2344,5 +2646,98 @@ mod tests {
         assert!((interp_hi_p[0] - 40.0).abs() < 1e-9);
         assert!(voronoi_idw_natural_interp(&sites, &values, &queries, 0.0).is_err());
         assert!(voronoi_idw_natural_interp(&sites, &[1.0], &queries, 2.0).is_err());
+    }
+
+    #[test]
+    fn test_v09_domain_i_adversarial_geom_crypto_regressions() {
+        // [I-C02] Extreme anisotropic diamond retains all 4 hull vertices
+        let diamond = [(-1e308, 0.0), (0.0, -1e-10), (1e308, 0.0), (0.0, 1e-10)];
+        let hull = convex_hull_monotone_chain(&diamond).unwrap();
+        assert_eq!(hull.len(), 4);
+        assert_eq!(
+            hull,
+            vec![(-1e308, 0.0), (0.0, -1e-10), (1e308, 0.0), (0.0, 1e-10)]
+        );
+
+        // [I-C02] Point-in-polygon boundary test on wide / extreme segments
+        let wide_tri = [(-1e20, -1.0), (1e20, -1.0), (0.0, -2.0)];
+        assert!(!point_in_polygon_winding(&wide_tri, (0.0, 1000.0)).unwrap());
+        assert!(point_in_polygon_winding(&wide_tri, (0.0, -1.0)).unwrap());
+
+        let huge_tri = [(-1e308, 0.0), (0.0, -1e308), (1e308, 0.0)];
+        assert!(point_in_polygon_winding(&huge_tri, (0.0, 0.0)).unwrap());
+        assert!(point_in_polygon_winding(&huge_tri, (0.0, -1.0)).unwrap());
+        assert!(!point_in_polygon_winding(&huge_tri, (0.0, 1.0)).unwrap());
+
+        // [I-H06] Sutherland-Hodgman rejects self-intersecting regular CCW pentagram {5/2},
+        // zero-length clip edges, and 180-deg reversals, while handling redundant 0-deg collinear
+        // clip vertices and +-1e308 subject segments cleanly.
+        let subject_sq = [(-2.0, -2.0), (2.0, -2.0), (2.0, 2.0), (-2.0, 2.0)];
+        let pentagram: Vec<(f64, f64)> = [0usize, 2, 4, 1, 3]
+            .into_iter()
+            .map(|k| {
+                let ang = 2.0 * core::f64::consts::PI * (k as f64) / 5.0;
+                (ang.cos(), ang.sin())
+            })
+            .collect();
+        assert!(sutherland_hodgman_clip_convex(&subject_sq, &pentagram).is_err());
+
+        let zero_edge_clip = [(0.0, 0.0), (1.0, 0.0), (1.0, 0.0), (0.0, 1.0)];
+        assert!(sutherland_hodgman_clip_convex(&subject_sq, &zero_edge_clip).is_err());
+
+        let spike_clip = [(0.0, 0.0), (2.0, 0.0), (1.0, 0.0), (0.0, 2.0)];
+        assert!(sutherland_hodgman_clip_convex(&subject_sq, &spike_clip).is_err());
+
+        let collinear_clip = [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        let huge_subject = [
+            (-1e308, -1e308),
+            (1e308, -1e308),
+            (1e308, 1e308),
+            (-1e308, 1e308),
+        ];
+        let clipped_unit =
+            sutherland_hodgman_clip_convex(&huge_subject, &collinear_clip).unwrap();
+        let (unit_area, _) = polygon_area_and_centroid(&clipped_unit).unwrap();
+        assert!((unit_area - 1.0).abs() < 1e-12);
+
+        // [I-H07] BWT decode rejects disconnected LF cycles and non-periodic multi-cycles
+        assert!(bwt_rle_decode(0, &[(b'a', 1), (b'b', 1)]).is_err());
+        assert!(bwt_rle_decode(0, &[(b'b', 1), (b'a', 2), (b'b', 1)]).is_err());
+        assert!(bwt_rle_decode(1, &[(b'b', 2), (b'a', 2)]).is_err());
+        let (p_per, runs_per) = bwt_rle_encode(b"babababa").unwrap();
+        assert_eq!(bwt_rle_decode(p_per, &runs_per).unwrap(), b"babababa");
+
+        // [I-M11] FenwickTreeF64 DoubleDouble + BIT LCA range_sum
+        for n in [3usize, 4, 8] {
+            let mut ft_big = FenwickTreeF64::new(n).unwrap();
+            ft_big.add(0, 1e308).unwrap();
+            ft_big.add(2, 1e308).unwrap();
+            assert_eq!(ft_big.range_sum(2, 3).unwrap(), 1e308);
+        }
+        let mut ft_cancel = FenwickTreeF64::new(8).unwrap();
+        ft_cancel.add(0, 1e20).unwrap();
+        ft_cancel.add(2, 1.0).unwrap();
+        assert_eq!(ft_cancel.range_sum(2, 3).unwrap(), 1.0);
+        assert_eq!(ft_cancel.range_sum(2, 5).unwrap(), 1.0);
+
+        // [I-M12] KdTree2D & Voronoi Shepard IDW with +-1e308 outliers and 1e308 values
+        let outlier_pts = [(-1e308, -1e308), (1e308, 0.0), (1e308, 3.0)];
+        let kdt_ext = KdTree2D::build(&outlier_pts).unwrap();
+        let (nn_idx, nn_pt, nn_d) = kdt_ext.nearest((1e308, 1.0)).unwrap();
+        assert_eq!(nn_idx, 1);
+        assert_eq!(nn_pt, (1e308, 0.0));
+        assert!((nn_d - 1.0).abs() < 1e-12);
+        assert_eq!(kdt_ext.radius_search((1e308, 0.0), 5.0).unwrap(), vec![1, 2]);
+
+        let (v_cells, v_vals) = voronoi_idw_natural_interp(
+            &[(-1e308, -1e308), (1e308, 0.0), (1e308, 0.0)],
+            &[0.0, 1e308, 1e308],
+            &[(1e308, 0.0), (0.0, 0.0)],
+            2.0,
+        )
+        .unwrap();
+        assert_eq!(v_cells[0], 1);
+        assert_eq!(v_vals[0], 1e308);
+        assert!(v_vals[1].is_finite() && v_vals[1] > 0.0);
     }
 }

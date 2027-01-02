@@ -35,13 +35,7 @@ const CAT24: &str = "24. 전지구 알고리즘 총동원 융합·마스터 파�
 
 #[inline]
 fn max_nan(iter: impl IntoIterator<Item = f64>) -> f64 {
-    iter.into_iter().fold(0.0_f64, |acc, x| {
-        if acc.is_nan() || x.is_nan() {
-            f64::NAN
-        } else {
-            acc.max(x)
-        }
-    })
+    super::max_nan_f64(iter)
 }
 
 pub fn run_p269_to_p300() -> Vec<UseCaseResult> {

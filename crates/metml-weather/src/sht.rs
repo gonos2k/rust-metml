@@ -24,16 +24,41 @@ pub struct SpectralField {
 impl SpectralField {
     #[inline]
     pub const fn num_modes(l_max: usize) -> usize {
-        (l_max + 1) * (l_max + 2) / 2
+        let Some(a) = l_max.checked_add(1) else {
+            panic!("SpectralField::num_modes l_max + 1 overflow");
+        };
+        let Some(b) = l_max.checked_add(2) else {
+            panic!("SpectralField::num_modes l_max + 2 overflow");
+        };
+        let (half_a, other) = if a % 2 == 0 { (a / 2, b) } else { (b / 2, a) };
+        let Some(modes) = half_a.checked_mul(other) else {
+            panic!("SpectralField::num_modes overflow");
+        };
+        modes
     }
 
     #[inline]
     pub const fn mode_idx(l: usize, m: usize) -> usize {
-        l * (l + 1) / 2 + m
+        assert!(m <= l, "SpectralField::mode_idx requires m <= l");
+        let Some(lp1) = l.checked_add(1) else {
+            panic!("SpectralField::mode_idx l + 1 overflow");
+        };
+        let (half_a, other) = if l.is_multiple_of(2) { (l / 2, lp1) } else { (lp1 / 2, l) };
+        let Some(base) = half_a.checked_mul(other) else {
+            panic!("SpectralField::mode_idx base overflow");
+        };
+        let Some(idx) = base.checked_add(m) else {
+            panic!("SpectralField::mode_idx overflow");
+        };
+        idx
     }
 
     pub fn zeros(l_max: usize) -> Self {
         let n = Self::num_modes(l_max);
+        assert!(
+            n <= (isize::MAX as usize) / core::mem::size_of::<f64>(),
+            "SpectralField::zeros allocation size overflow"
+        );
         Self {
             l_max,
             cos_coeff: vec![0.0; n],
@@ -53,7 +78,7 @@ impl SpectralField {
         let inv_r2 = 1.0 / (EARTH_RADIUS_M * EARTH_RADIUS_M);
         let mut out = self.clone();
         for l in 0..=self.l_max {
-            let factor = -((l * (l + 1)) as f64) * inv_r2;
+            let factor = -((l as f64) * ((l + 1) as f64)) * inv_r2;
             for m in 0..=l {
                 let idx = Self::mode_idx(l, m);
                 out.cos_coeff[idx] *= factor;
@@ -65,7 +90,11 @@ impl SpectralField {
 
     /// Spectral energy spectrum `E(l) = sum_{m=0}^l (c_lm^2 + s_lm^2)`.
     pub fn degree_spectrum(&self) -> Vec<f64> {
-        let mut e = vec![0.0f64; self.l_max + 1];
+        let len = self
+            .l_max
+            .checked_add(1)
+            .expect("SpectralField::degree_spectrum l_max + 1 overflow");
+        let mut e = vec![0.0f64; len];
         for (l, slot) in e.iter_mut().enumerate() {
             let mut sum = 0.0;
             for m in 0..=l {
@@ -95,21 +124,35 @@ pub struct SphericalHarmonics {
 
 impl SphericalHarmonics {
     pub fn new(grid: LatLonGrid, l_max: usize) -> Self {
+        assert!(
+            grid.n_lat >= 1 && grid.n_lon >= 1,
+            "SphericalHarmonics requires non-empty LatLonGrid"
+        );
         // Strict Nyquist anti-aliasing bound: `2 * l_max + 1 <= n_lon` -> `l_max <= (n_lon - 1) / 2`
         // prevents the `m = n_lon / 2` Nyquist mode where `sin(m * lon_j) == 0` and `cos^2` doubles energy.
         let l_max = l_max
             .min(grid.n_lat.saturating_sub(1))
             .min(grid.n_lon.saturating_sub(1) / 2);
         let n_modes = SpectralField::num_modes(l_max);
-        let mut p_bar = vec![0.0f64; grid.n_lat * n_modes];
+        let p_len = grid
+            .n_lat
+            .checked_mul(n_modes)
+            .filter(|&len| len <= (isize::MAX as usize) / core::mem::size_of::<f64>())
+            .expect("SphericalHarmonics p_bar size overflow");
+        let mut p_bar = vec![0.0f64; p_len];
 
         for (i, &mu) in grid.sin_lat.iter().enumerate() {
             let row = &mut p_bar[i * n_modes..(i + 1) * n_modes];
             compute_orthonormal_legendre_row(mu, l_max, row);
         }
 
-        let mut cos_mlon = vec![0.0f64; (l_max + 1) * grid.n_lon];
-        let mut sin_mlon = vec![0.0f64; (l_max + 1) * grid.n_lon];
+        let trig_len = l_max
+            .checked_add(1)
+            .and_then(|m_cnt| m_cnt.checked_mul(grid.n_lon))
+            .filter(|&len| len <= (isize::MAX as usize) / core::mem::size_of::<f64>())
+            .expect("SphericalHarmonics Fourier table overflow");
+        let mut cos_mlon = vec![0.0f64; trig_len];
+        let mut sin_mlon = vec![0.0f64; trig_len];
         for m in 0..=l_max {
             for (j, &lon) in grid.lon_rad.iter().enumerate() {
                 let ang = (m as f64) * lon;
@@ -132,12 +175,17 @@ impl SphericalHarmonics {
     pub fn forward(&self, field: &[f64]) -> SpectralField {
         let n_lat = self.grid.n_lat;
         let n_lon = self.grid.n_lon;
-        assert_eq!(field.len(), n_lat * n_lon);
+        assert_eq!(field.len(), self.grid.num_cells());
         let n_modes = SpectralField::num_modes(self.l_max);
 
         // Step 1: Real Fourier transform along longitude for each latitude row
-        let mut f_cos = vec![0.0f64; n_lat * (self.l_max + 1)];
-        let mut f_sin = vec![0.0f64; n_lat * (self.l_max + 1)];
+        let f_len = self
+            .l_max
+            .checked_add(1)
+            .and_then(|m_cnt| n_lat.checked_mul(m_cnt))
+            .expect("SphericalHarmonics::forward Fourier buffer overflow");
+        let mut f_cos = vec![0.0f64; f_len];
+        let mut f_sin = vec![0.0f64; f_len];
         let dlon = 2.0 * PI / (n_lon as f64);
 
         for i in 0..n_lat {
@@ -188,7 +236,7 @@ impl SphericalHarmonics {
         let n_lat = self.grid.n_lat;
         let n_lon = self.grid.n_lon;
         let n_modes = SpectralField::num_modes(self.l_max);
-        let mut out = vec![0.0f64; n_lat * n_lon];
+        let mut out = vec![0.0f64; self.grid.num_cells()];
 
         let inv_sqrt_2pi = 1.0 / (2.0 * PI).sqrt();
         let inv_sqrt_pi = 1.0 / PI.sqrt();
@@ -313,7 +361,13 @@ mod tests {
             .zip(spec_rec.cos_coeff.iter())
             .chain(spec_true.sin_coeff.iter().zip(spec_rec.sin_coeff.iter()))
             .map(|(a, b)| (a - b).abs())
-            .fold(0.0f64, f64::max);
+            .fold(0.0f64, |acc, x| {
+                if acc.is_nan() || x.is_nan() {
+                    f64::NAN
+                } else {
+                    acc.max(x)
+                }
+            });
         assert!(max_err < 1e-12, "SHT roundtrip max_err={max_err:.3e}");
     }
 

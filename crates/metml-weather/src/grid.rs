@@ -9,7 +9,10 @@ pub const EARTH_RADIUS_M: f64 = 6_371_229.0;
 
 /// Compute `n`-point Gauss-Legendre quadrature nodes `mu in (-1, 1)` (ascending) and weights `w` (`sum w = 2.0`).
 pub fn gauss_legendre_quadrature(n: usize) -> (Vec<f64>, Vec<f64>) {
-    assert!(n >= 2, "Gauss-Legendre quadrature requires n >= 2");
+    assert!(n >= 1, "Gauss-Legendre quadrature requires n >= 1");
+    if n == 1 {
+        return (vec![0.0f64], vec![2.0f64]);
+    }
     let mut nodes = vec![0.0f64; n];
     let mut weights = vec![0.0f64; n];
     let half = n.div_ceil(2);
@@ -72,13 +75,21 @@ pub struct LatLonGrid {
 
 impl LatLonGrid {
     pub fn gaussian(n_lat: usize, n_lon: usize) -> Self {
+        assert!(
+            n_lat >= 1 && n_lon >= 1,
+            "LatLonGrid::gaussian requires n_lat >= 1 and n_lon >= 1"
+        );
+        let total_cells = n_lat
+            .checked_mul(n_lon)
+            .filter(|&c| c <= (isize::MAX as usize) / core::mem::size_of::<f64>())
+            .expect("LatLonGrid::gaussian n_lat * n_lon overflow");
         let (sin_lat, gauss_weights) = gauss_legendre_quadrature(n_lat);
         let lat_rad: Vec<f64> = sin_lat.iter().map(|&mu| mu.asin()).collect();
         let lon_rad: Vec<f64> = (0..n_lon)
             .map(|j| TAU * (j as f64) / (n_lon as f64))
             .collect();
         let inv_total = 1.0 / (2.0 * n_lon as f64);
-        let mut cell_weights = Vec::with_capacity(n_lat * n_lon);
+        let mut cell_weights = Vec::with_capacity(total_cells);
         for &w in &gauss_weights {
             let cw = w * inv_total;
             for _ in 0..n_lon {
@@ -98,12 +109,19 @@ impl LatLonGrid {
 
     #[inline]
     pub fn num_cells(&self) -> usize {
-        self.n_lat * self.n_lon
+        self.n_lat
+            .checked_mul(self.n_lon)
+            .expect("LatLonGrid::num_cells n_lat * n_lon overflow")
     }
 
     /// Global area-weighted mean evaluated with 0-ULP Double-Double `repro_sum_f64`.
     pub fn global_mean_repro(&self, field: &[f64]) -> AxiomResult<f64> {
-        if field.len() != self.num_cells() {
+        let Some(n_cells) = self.n_lat.checked_mul(self.n_lon) else {
+            return Err(AxiomError::InvalidArgument(
+                "LatLonGrid::global_mean_repro n_lat * n_lon overflow".to_string(),
+            ));
+        };
+        if n_cells == 0 || field.len() != n_cells || self.cell_weights.len() != n_cells {
             return Err(AxiomError::ShapeMismatch {
                 expected: vec![self.n_lat, self.n_lon],
                 actual: vec![field.len()],
@@ -115,11 +133,25 @@ impl LatLonGrid {
             .zip(self.cell_weights.iter())
             .map(|(&v, &w)| v * w)
             .collect();
-        Ok(repro_sum_f64(&terms))
+        let mean = repro_sum_f64(&terms);
+        if !mean.is_finite() {
+            return Err(AxiomError::NonFiniteDetected {
+                index: 0,
+                detail: "LatLonGrid::global_mean_repro sum".to_string(),
+            });
+        }
+        Ok(mean)
     }
 
     /// Sample a global field at arbitrary `(lat_rad, lon_rad)` using periodic-longitude bilinear interpolation.
     pub fn sample_bilinear(&self, field: &[f64], lat: f64, lon: f64) -> f64 {
+        assert!(
+            self.n_lat >= 1 && self.n_lon >= 1 && field.len() == self.num_cells(),
+            "LatLonGrid::sample_bilinear requires valid grid and matching field length"
+        );
+        if !lat.is_finite() || !lon.is_finite() {
+            return f64::NAN;
+        }
         let lon_wrap = lon.rem_euclid(TAU);
         let f_lon = lon_wrap / TAU * (self.n_lon as f64);
         let j0 = (f_lon.floor() as usize) % self.n_lon;
@@ -127,7 +159,7 @@ impl LatLonGrid {
         let tx = f_lon - f_lon.floor();
 
         // Locate bracketing latitude indices
-        let (i0, i1, ty) = if lat <= self.lat_rad[0] {
+        let (i0, i1, ty) = if self.n_lat == 1 || lat <= self.lat_rad[0] {
             (0, 0, 0.0)
         } else if lat >= self.lat_rad[self.n_lat - 1] {
             (self.n_lat - 1, self.n_lat - 1, 0.0)
@@ -169,7 +201,16 @@ pub fn area_weighted_rmse_repro(
     pred: &[f64],
     truth: &[f64],
 ) -> AxiomResult<f64> {
-    if pred.len() != grid.num_cells() || truth.len() != grid.num_cells() {
+    let Some(n_cells) = grid.n_lat.checked_mul(grid.n_lon) else {
+        return Err(AxiomError::InvalidArgument(
+            "area_weighted_rmse_repro grid overflow".to_string(),
+        ));
+    };
+    if n_cells == 0
+        || pred.len() != n_cells
+        || truth.len() != n_cells
+        || grid.cell_weights.len() != n_cells
+    {
         return Err(AxiomError::ShapeMismatch {
             expected: vec![grid.n_lat, grid.n_lon],
             actual: vec![pred.len()],
@@ -185,7 +226,15 @@ pub fn area_weighted_rmse_repro(
             w * d * d
         })
         .collect();
-    Ok(repro_sum_f64(&terms).max(0.0).sqrt())
+    ensure_finite_slice(&terms, "area_weighted_rmse_repro sq_err")?;
+    let rmse = repro_sum_f64(&terms).max(0.0).sqrt();
+    if !rmse.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "area_weighted_rmse_repro output".to_string(),
+        });
+    }
+    Ok(rmse)
 }
 
 /// 0-ULP Deterministic Area-Weighted Anomaly Correlation Coefficient (ACC, WMO skill score).
@@ -195,9 +244,16 @@ pub fn anomaly_correlation_acc_repro(
     truth: &[f64],
     climatology: &[f64],
 ) -> AxiomResult<f64> {
-    if pred.len() != grid.num_cells()
-        || truth.len() != grid.num_cells()
-        || climatology.len() != grid.num_cells()
+    let Some(n_cells) = grid.n_lat.checked_mul(grid.n_lon) else {
+        return Err(AxiomError::InvalidArgument(
+            "anomaly_correlation_acc_repro grid overflow".to_string(),
+        ));
+    };
+    if n_cells == 0
+        || pred.len() != n_cells
+        || truth.len() != n_cells
+        || climatology.len() != n_cells
+        || grid.cell_weights.len() != n_cells
     {
         return Err(AxiomError::ShapeMismatch {
             expected: vec![grid.n_lat, grid.n_lon],
@@ -212,10 +268,10 @@ pub fn anomaly_correlation_acc_repro(
     let mean_pa = grid.global_mean_repro(&pa)?;
     let mean_ta = grid.global_mean_repro(&ta)?;
 
-    let mut num_terms = Vec::with_capacity(grid.num_cells());
-    let mut den_p_terms = Vec::with_capacity(grid.num_cells());
-    let mut den_t_terms = Vec::with_capacity(grid.num_cells());
-    for i in 0..grid.num_cells() {
+    let mut num_terms = Vec::with_capacity(n_cells);
+    let mut den_p_terms = Vec::with_capacity(n_cells);
+    let mut den_t_terms = Vec::with_capacity(n_cells);
+    for i in 0..n_cells {
         let dp = pa[i] - mean_pa;
         let dt = ta[i] - mean_ta;
         let w = grid.cell_weights[i];
@@ -223,8 +279,19 @@ pub fn anomaly_correlation_acc_repro(
         den_p_terms.push(w * dp * dp);
         den_t_terms.push(w * dt * dt);
     }
+    ensure_finite_slice(&num_terms, "anomaly_correlation_acc_repro num_terms")?;
+    ensure_finite_slice(&den_p_terms, "anomaly_correlation_acc_repro den_p_terms")?;
+    ensure_finite_slice(&den_t_terms, "anomaly_correlation_acc_repro den_t_terms")?;
     let num = repro_sum_f64(&num_terms);
-    let den = (repro_sum_f64(&den_p_terms) * repro_sum_f64(&den_t_terms)).sqrt();
+    let den_p = repro_sum_f64(&den_p_terms).max(0.0);
+    let den_t = repro_sum_f64(&den_t_terms).max(0.0);
+    let den = den_p.sqrt() * den_t.sqrt();
+    if !num.is_finite() || !den.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "anomaly_correlation_acc_repro accumulator".to_string(),
+        });
+    }
     if den <= 1e-15 {
         Ok(0.0)
     } else {
@@ -241,17 +308,38 @@ pub struct CubedSphereGrid {
     pub data: Vec<f64>, // [6 * n * n]
 }
 
+#[inline]
+fn checked_cubed_sphere_len(n: usize) -> Option<usize> {
+    if n == 0 {
+        return None;
+    }
+    6usize
+        .checked_mul(n)
+        .and_then(|v| v.checked_mul(n))
+        .filter(|&len| len <= (isize::MAX as usize) / core::mem::size_of::<f64>())
+}
+
 impl CubedSphereGrid {
     pub fn zeros(n: usize) -> Self {
+        let len = checked_cubed_sphere_len(n)
+            .expect("CubedSphereGrid::zeros requires n >= 1 and non-overflowing 6*n*n");
         Self {
             n,
-            data: vec![0.0; 6 * n * n],
+            data: vec![0.0; len],
         }
     }
 
     #[inline]
     pub fn index(&self, face: usize, i: usize, j: usize) -> usize {
-        (face * self.n + i) * self.n + j
+        assert!(
+            face < 6 && i < self.n && j < self.n,
+            "CubedSphereGrid::index out of bounds"
+        );
+        face.checked_mul(self.n)
+            .and_then(|v| v.checked_add(i))
+            .and_then(|v| v.checked_mul(self.n))
+            .and_then(|v| v.checked_add(j))
+            .expect("CubedSphereGrid::index overflow")
     }
 
     /// Map equiangular panel coordinates `(face, alpha, beta)` in `[-pi/4, pi/4]^2` to `(lat, lon)`.
@@ -304,8 +392,10 @@ impl CubedSphereGrid {
     /// $\sqrt{g(\alpha, \beta)} \propto \frac{1 + \tan^2\alpha + \tan^2\beta}{\cos^2\alpha \cos^2\beta (1 + \tan^2\alpha + \tan^2\beta)^{5/2}} = \frac{1}{\cos^2\alpha \cos^2\beta (1 + x^2 + y^2)^{3/2}}$.
     pub fn cell_area_weights(&self) -> Vec<f64> {
         let n = self.n;
+        let len = checked_cubed_sphere_len(n)
+            .expect("CubedSphereGrid::cell_area_weights requires n >= 1 and non-overflowing 6*n*n");
         let d = FRAC_PI_2 / (n as f64);
-        let mut raw = Vec::with_capacity(6 * n * n);
+        let mut raw = Vec::with_capacity(len);
         for _face in 0..6 {
             for i in 0..n {
                 let beta = -FRAC_PI_4 + (i as f64 + 0.5) * d;
@@ -326,7 +416,12 @@ impl CubedSphereGrid {
 
     /// Global metric-Jacobian-weighted mean on the 6-face Cubed-Sphere evaluated via `repro_sum_f64`.
     pub fn global_mean_repro(&self) -> AxiomResult<f64> {
-        if self.data.len() != 6 * self.n * self.n {
+        let Some(expected_len) = checked_cubed_sphere_len(self.n) else {
+            return Err(AxiomError::InvalidArgument(
+                "CubedSphereGrid::global_mean_repro invalid n".to_string(),
+            ));
+        };
+        if self.data.len() != expected_len {
             return Err(AxiomError::ShapeMismatch {
                 expected: vec![6, self.n, self.n],
                 actual: vec![self.data.len()],
@@ -340,7 +435,14 @@ impl CubedSphereGrid {
             .zip(weights.iter())
             .map(|(&v, &w)| v * w)
             .collect();
-        Ok(repro_sum_f64(&terms))
+        let mean = repro_sum_f64(&terms);
+        if !mean.is_finite() {
+            return Err(AxiomError::NonFiniteDetected {
+                index: 0,
+                detail: "CubedSphereGrid::global_mean_repro sum".to_string(),
+            });
+        }
+        Ok(mean)
     }
 
     /// Sample a cell `(face, fi, fj)` where `fi` or `fj` may step `-1` or `n` across a cube-panel seam,
@@ -386,6 +488,9 @@ impl CubedSphereGrid {
     /// Remap this 6-face Cubed-Sphere field back to a `LatLonGrid` with cross-seam halo projection
     /// (eliminating panel-edge derivative flattening).
     pub fn to_latlon(&self, grid: &LatLonGrid) -> Vec<f64> {
+        let expected_cs = checked_cubed_sphere_len(self.n)
+            .expect("CubedSphereGrid::to_latlon requires valid 6*n*n");
+        assert_eq!(self.data.len(), expected_cs);
         let mut out = vec![0.0f64; grid.num_cells()];
         let scale = (self.n as f64) / FRAC_PI_2;
         for (i, &lat) in grid.lat_rad.iter().enumerate() {
