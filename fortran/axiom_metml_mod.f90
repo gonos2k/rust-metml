@@ -1,12 +1,12 @@
-! Fortran 2008 `iso_c_binding` interface module for `rust-metml` (`libmetml_ffi` v0.7).
+! Fortran 2008 `iso_c_binding` interface module for `rust-metml` (`libmetml_ffi` v0.8).
 ! Designed for zero-copy integration with operational Fortran NWP models (e.g., KIM, WRF, MPAS).
 module axiom_metml_mod
   use, intrinsic :: iso_c_binding
   implicit none
   public
 
-  integer(c_int32_t), parameter :: AXIOM_ABI_VERSION_0_7 = int(z'00000700', c_int32_t)
-  integer(c_int32_t), parameter :: METML_ABI_VERSION     = AXIOM_ABI_VERSION_0_7
+  integer(c_int32_t), parameter :: AXIOM_ABI_VERSION_0_8 = int(z'00000800', c_int32_t)
+  integer(c_int32_t), parameter :: METML_ABI_VERSION     = AXIOM_ABI_VERSION_0_8
   integer(c_int32_t), parameter :: AXIOM_OK              = 0_c_int32_t
   integer(c_int32_t), parameter :: AXIOM_ERR_INVALID_ARG = -1_c_int32_t
   integer(c_int32_t), parameter :: AXIOM_ERR_NON_FINITE  = -2_c_int32_t
@@ -19,6 +19,13 @@ module axiom_metml_mod
       integer(c_int32_t) :: ver
     end function axiom_abi_version
 
+    function axiom_active_simd_isa(buf, buf_len) bind(C, name="axiom_active_simd_isa") result(rc)
+      import :: c_char, c_size_t, c_int32_t
+      character(kind=c_char), intent(out) :: buf(*)
+      integer(c_size_t), value            :: buf_len
+      integer(c_int32_t)                  :: rc
+    end function axiom_active_simd_isa
+
     function axiom_repro_sum_f64(ptr, len, out_sum) bind(C, name="axiom_repro_sum_f64") result(rc)
       import :: c_double, c_size_t, c_int32_t
       real(c_double), intent(in)      :: ptr(*)
@@ -26,6 +33,22 @@ module axiom_metml_mod
       real(c_double), intent(out)     :: out_sum
       integer(c_int32_t)              :: rc
     end function axiom_repro_sum_f64
+
+    function axiom_tensor_check_finite_f32(ptr, len) &
+        bind(C, name="axiom_tensor_check_finite_f32") result(rc)
+      import :: c_float, c_size_t, c_int32_t
+      real(c_float), intent(in)  :: ptr(*)
+      integer(c_size_t), value   :: len
+      integer(c_int32_t)         :: rc
+    end function axiom_tensor_check_finite_f32
+
+    function axiom_gemm_f32(a, b, c, m, k, n) bind(C, name="axiom_gemm_f32") result(rc)
+      import :: c_float, c_size_t, c_int32_t
+      real(c_float), intent(in)  :: a(*), b(*)
+      real(c_float), intent(out) :: c(*)
+      integer(c_size_t), value   :: m, k, n
+      integer(c_int32_t)         :: rc
+    end function axiom_gemm_f32
 
     function axiom_weather_area_rmse_repro(n_lat, n_lon, pred, truth, out_rmse) &
         bind(C, name="axiom_weather_area_rmse_repro") result(rc)

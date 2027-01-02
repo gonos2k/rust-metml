@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""rust-metml (AxiomDL) Hardened Architecture Contract Guard (Anti-AI-Slop Gate v0.6).
+"""rust-metml (AxiomDL) Hardened Architecture Contract Guard (Anti-AI-Slop Gate v0.7).
 
 Verifies:
 1. Strict acyclic layer dependency DAG across all 10 workspace crates using `tomllib`
@@ -126,6 +126,31 @@ def strip_rust_comments_and_strings(src: str) -> str:
                     i = end_idx + len(closing)
                     continue
 
+        # Byte character literal b'x', b'"', b'\'', or b'\x7f'
+        if (
+            ch == "b"
+            and i + 3 < n
+            and src[i + 1] == "'"
+            and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_"))
+        ):
+            if (
+                src[i + 2] != "\\"
+                and src[i + 2] != "'"
+                and src[i + 2] != "\n"
+                and src[i + 3] == "'"
+            ):
+                out.append(" ' ' ")
+                i += 4
+                continue
+            if i + 4 < n and src[i + 2] == "\\" and src[i + 3] != "\n":
+                j = i + 4
+                while j < n and src[j] != "'" and src[j] != "\n":
+                    j += 1
+                if j < n and src[j] == "'":
+                    out.append(" ' ' ")
+                    i = j + 1
+                    continue
+
         # Byte / C string literal b"..." or c"..."
         if ch in ("b", "c") and i + 1 < n and src[i + 1] == '"':
             i += 2
@@ -164,14 +189,20 @@ def strip_rust_comments_and_strings(src: str) -> str:
             out.append('""' + ("\n" * newlines))
             continue
 
-        # Character literal 'x' or '\x7f' (distinguished from lifetime 'a)
+        # Character literal 'x', '"', '\'', or '\x7f' (distinguished from lifetime 'a)
         if ch == "'":
-            if i + 2 < n and src[i + 1] != "\\" and src[i + 1] != "'" and src[i + 2] == "'":
+            if (
+                i + 2 < n
+                and src[i + 1] != "\\"
+                and src[i + 1] != "'"
+                and src[i + 1] != "\n"
+                and src[i + 2] == "'"
+            ):
                 out.append("' '")
                 i += 3
                 continue
-            if i + 2 < n and src[i + 1] == "\\":
-                j = i + 2
+            if i + 3 < n and src[i + 1] == "\\" and src[i + 2] != "\n":
+                j = i + 3
                 while j < n and src[j] != "'" and src[j] != "\n":
                     j += 1
                 if j < n and src[j] == "'":
@@ -364,6 +395,7 @@ def check_plantuml_and_docs_sync(errors: list[str]) -> None:
             errors.append(f"Crate '{crate}' is missing from PlantUML architecture blueprints")
 
     arch_md = ROOT / "docs" / "ARCHITECTURE.md"
+    md_text = ""
     if not arch_md.exists():
         errors.append("Missing docs/ARCHITECTURE.md")
     else:
@@ -378,10 +410,79 @@ def check_plantuml_and_docs_sync(errors: list[str]) -> None:
         "fortran/axiom_metml_mod.f90",
         "c_tests/test_c99_bridge.c",
         ".github/workflows/ci.yml",
-        "docs/USE_CASES_300.md",
+        "docs/USE_CASES_400.md",
     ):
         if not (ROOT / required_rel).exists():
             errors.append(f"Missing required polyglot FFI / CI artifact: {required_rel}")
+
+    root_toml_path = ROOT / "Cargo.toml"
+    if not root_toml_path.exists():
+        return
+    root_data = tomllib.loads(root_toml_path.read_text(encoding="utf-8"))
+    ver_str = str(root_data.get("workspace", {}).get("package", {}).get("version", ""))
+    ver_parts = ver_str.split("-")[0].split(".")
+    if len(ver_parts) != 3 or not all(p.isdigit() for p in ver_parts):
+        errors.append(f"Invalid [workspace.package].version in Cargo.toml: {ver_str!r}")
+        return
+    major, minor, patch = (int(p) for p in ver_parts)
+    abi_packed = (major << 16) | (minor << 8) | patch
+    expected_abi_hex_lower = f"0x{abi_packed:08x}"
+    expected_py_abi_lower = f"{expected_abi_hex_lower[:6]}_{expected_abi_hex_lower[6:]}"
+    expected_f90_abi_lower = f"z'{abi_packed:08x}'"
+
+    h_path = ROOT / "include" / "axiom_metml.h"
+    py_path = ROOT / "python" / "metml.py"
+    f90_path = ROOT / "fortran" / "axiom_metml_mod.f90"
+    h_text = h_path.read_text(encoding="utf-8") if h_path.exists() else ""
+    py_text = py_path.read_text(encoding="utf-8") if py_path.exists() else ""
+    f90_text = f90_path.read_text(encoding="utf-8") if f90_path.exists() else ""
+
+    if h_path.exists() and expected_abi_hex_lower not in h_text.lower():
+        errors.append(
+            f"include/axiom_metml.h out of sync with Cargo.toml v{ver_str}: missing {expected_abi_hex_lower}"
+        )
+    if py_path.exists() and (
+        expected_abi_hex_lower not in py_text.lower()
+        and expected_py_abi_lower not in py_text.lower()
+    ):
+        errors.append(
+            f"python/metml.py out of sync with Cargo.toml v{ver_str}: missing {expected_py_abi_lower}"
+        )
+    if f90_path.exists() and (
+        expected_f90_abi_lower not in f90_text.lower()
+        and f'z"{abi_packed:08x}"' not in f90_text.lower()
+    ):
+        errors.append(
+            f"fortran/axiom_metml_mod.f90 out of sync with Cargo.toml v{ver_str}: missing {expected_f90_abi_lower}"
+        )
+    if arch_md.exists() and (
+        expected_abi_hex_lower not in md_text.lower()
+        and expected_py_abi_lower not in md_text.lower()
+    ):
+        errors.append(
+            f"docs/ARCHITECTURE.md out of sync with Cargo.toml v{ver_str}: missing {expected_abi_hex_lower}"
+        )
+
+    ffi_rs = ROOT / "crates" / "metml-ffi" / "src" / "lib.rs"
+    if ffi_rs.exists():
+        ffi_stripped = strip_rust_comments_and_strings(ffi_rs.read_text(encoding="utf-8"))
+        ffi_symbols = re.findall(
+            r'\bpub\s+(?:unsafe\s+)?extern\s+""\s+fn\s+(\w+)', ffi_stripped
+        )
+        if not ffi_symbols:
+            errors.append(
+                'Failed to extract any `pub extern "C" fn` symbols from crates/metml-ffi/src/lib.rs'
+            )
+        for sym in ffi_symbols:
+            if h_path.exists() and not re.search(rf"\b{re.escape(sym)}\s*\(", h_text):
+                errors.append(f"FFI symbol '{sym}' missing from include/axiom_metml.h")
+            if py_path.exists() and not re.search(rf"\b{re.escape(sym)}\b", py_text):
+                errors.append(f"FFI symbol '{sym}' missing from python/metml.py")
+            if f90_path.exists() and not re.search(
+                rf'bind\s*\(\s*[cC]\s*,\s*name\s*=\s*["\']{re.escape(sym)}["\']\s*\)',
+                f90_text,
+            ):
+                errors.append(f"FFI symbol '{sym}' missing from fortran/axiom_metml_mod.f90")
 
 
 def run_self_tests(errors: list[str]) -> None:
@@ -401,6 +502,18 @@ def run_self_tests(errors: list[str]) -> None:
     if FORBID_ATTR_RE.search(s3):
         errors.append("Guard self-test failed: string-literal forbid(unsafe_code) was accepted")
 
+    sneaky_4 = "fn sneak() { let _ = ('\\'','\"'); unsafe { core::ptr::null::<u8>().read(); } let _ = ('\"','\\''); }"
+    s4 = FORBID_ATTR_RE.sub(" ", strip_rust_comments_and_strings(sneaky_4))
+    if not UNSAFE_TOKEN_RE.search(s4):
+        errors.append(
+            "Guard self-test failed: escaped single-quote char literal bypass was not detected"
+        )
+
+    sneaky_5 = "fn sneak_b() { let _ = (b'\\'', b'\"'); unsafe { core::ptr::null::<u8>().read(); } let _ = (b'\"', b'\\''); }"
+    s5 = FORBID_ATTR_RE.sub(" ", strip_rust_comments_and_strings(sneaky_5))
+    if not UNSAFE_TOKEN_RE.search(s5):
+        errors.append("Guard self-test failed: byte char literal bypass was not detected")
+
 
 def main() -> int:
     errors: list[str] = []
@@ -416,7 +529,7 @@ def main() -> int:
     print(
         f"rust-metml Architecture Contract Guard PASSED "
         f"({len(LAYER_RANK)} crates, {len(FORBID_UNSAFE_CRATES)} forbid(unsafe_code), "
-        f"{len(ALLOWED_UNSAFE_PATHS)} isolated unsafe files, tomllib + lexer verified)."
+        f"{len(ALLOWED_UNSAFE_PATHS)} isolated unsafe files, tomllib + lexer + ABI/symbol parity verified)."
     )
     return 0
 

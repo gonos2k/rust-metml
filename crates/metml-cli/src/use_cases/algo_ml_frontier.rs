@@ -20,6 +20,17 @@ use metml_tensor::{cholesky_solve_f64, lbfgs_minimize};
 const CAT21: &str = "21. 통계기계학습·베이지안추론·확률그래프모델";
 const CAT22: &str = "22. 최적수송·플래시어텐션·강화학습·설명가능AI";
 
+#[inline]
+fn max_nan(iter: impl IntoIterator<Item = f64>) -> f64 {
+    iter.into_iter().fold(0.0_f64, |acc, x| {
+        if acc.is_nan() || x.is_nan() {
+            f64::NAN
+        } else {
+            acc.max(x)
+        }
+    })
+}
+
 pub fn run_p236_to_p268() -> Vec<UseCaseResult> {
     vec![
         p236_kmeans_plusplus_synoptic_regime_clustering(),
@@ -644,11 +655,7 @@ fn p254_flash_attention2_online_tiled_exactness() -> UseCaseResult {
         &v,
     )
     .unwrap();
-    let max_diff = tiled
-        .iter()
-        .zip(full.iter())
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f64::max);
+    let max_diff = max_nan(tiled.iter().zip(full.iter()).map(|(a, b)| (a - b).abs()));
     let sram_ratio = (seq * seq) as f64 / (4.0 * 5.0);
     let ok = max_diff < 1e-13;
     UseCaseResult::new(

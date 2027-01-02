@@ -22,6 +22,17 @@ use metml_tensor::{
 const CAT19: &str = "19. 그래프·네트워크플로우·동적계획·신호처리";
 const CAT20: &str = "20. 수치선형대수·크릴로프·볼록최적화·최적제어";
 
+#[inline]
+fn max_nan(iter: impl IntoIterator<Item = f64>) -> f64 {
+    iter.into_iter().fold(0.0_f64, |acc, x| {
+        if acc.is_nan() || x.is_nan() {
+            f64::NAN
+        } else {
+            acc.max(x)
+        }
+    })
+}
+
 pub fn run_p201_to_p235() -> Vec<UseCaseResult> {
     vec![
         p201_fft_barometric_tide_and_parseval(),
@@ -88,11 +99,11 @@ fn p201_fft_barometric_tide_and_parseval() -> UseCaseResult {
         })
         .unwrap();
     fft_radix2_inplace(&mut sig, true).unwrap();
-    let rec_err = sig
-        .iter()
-        .zip(orig.iter())
-        .map(|(a, b)| (a.0 - b.0).abs())
-        .fold(0.0, f64::max);
+    let rec_err = max_nan(
+        sig.iter()
+            .zip(orig.iter())
+            .map(|(a, b)| (a.0 - b.0).abs() + a.1.abs()),
+    );
     let ok = peak_bin == 6 && (e_time - e_freq).abs() < 1e-11 && rec_err < 1e-13;
     UseCaseResult::new(
         "P201",
@@ -144,11 +155,7 @@ fn p203_haar_wavelet_cold_front_jump_detection() -> UseCaseResult {
         .max_by(|&a, &b| detail[a].abs().total_cmp(&detail[b].abs()))
         .unwrap();
     let rec = idwt_haar_1d(&approx, &detail).unwrap();
-    let rec_err = rec
-        .iter()
-        .zip(temp.iter())
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f64::max);
+    let rec_err = max_nan(rec.iter().zip(temp.iter()).map(|(a, b)| (a - b).abs()));
     let ok = max_idx == 7 && detail[max_idx].abs() > 5.0 && rec_err < 1e-12;
     UseCaseResult::new(
         "P203",
@@ -173,11 +180,7 @@ fn p204_daubechies4_wavelet_denoising_and_exact_inverse() -> UseCaseResult {
     // Verify exact Db4 reconstruction on clean signal + VisuShrink soft-threshold denoising on noisy signal
     let (ac, dc) = dwt_db4_1d(&clean).unwrap();
     let exact_rec = idwt_db4_1d(&ac, &dc).unwrap();
-    let exact_err = exact_rec
-        .iter()
-        .zip(clean.iter())
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f64::max);
+    let exact_err = max_nan(exact_rec.iter().zip(clean.iter()).map(|(a, b)| (a - b).abs()));
 
     let (an, mut dn) = dwt_db4_1d(&noisy).unwrap();
     for d in &mut dn {
@@ -260,7 +263,7 @@ fn p207_floyd_warshall_aws_backhaul_apsp() -> UseCaseResult {
     ];
     let dist = floyd_warshall_apsp(5, &edges).unwrap();
     let d03 = dist[3]; // 0->1->2->3 = 9.0 < direct 15.0; 0->1->4 = 9.0 < 0->1->2->3->4 = 11.5
-    let diameter = dist.iter().copied().fold(0.0, f64::max);
+    let diameter = max_nan(dist.iter().copied());
     let ok = (d03 - 9.0).abs() < 1e-12 && (diameter - 9.0).abs() < 1e-12;
     UseCaseResult::new(
         "P207",
@@ -553,11 +556,7 @@ fn p219_lu_partial_pivoting_geostrophic_balance_solve() -> UseCaseResult {
         }
     }
     let (x, det) = lu_solve_f64(4, &a, &b).unwrap();
-    let err = x
-        .iter()
-        .zip(x_true.iter())
-        .map(|(u, v)| (u - v).abs())
-        .fold(0.0, f64::max);
+    let err = max_nan(x.iter().zip(x_true.iter()).map(|(u, v)| (u - v).abs()));
     let ok = err < 1e-13 && det.abs() > 1.0;
     UseCaseResult::new(
         "P219",
@@ -612,14 +611,14 @@ fn p221_householder_qr_overdetermined_lapse_rate_fit() -> UseCaseResult {
     }
     let qr = householder_qr_f64(8, 2, &a).unwrap();
     // Check Q^T Q = I orthogonality
-    let mut ortho_err = 0.0_f64;
-    for i in 0..8 {
-        for j in 0..8 {
-            let dot: f64 = (0..8).map(|k| qr.q[k * 8 + i] * qr.q[k * 8 + j]).sum();
+    let q_ref = &qr.q;
+    let ortho_err = max_nan((0..8).flat_map(|i| {
+        (0..8).map(move |j| {
+            let dot: f64 = (0..8).map(|k| q_ref[k * 8 + i] * q_ref[k * 8 + j]).sum();
             let target = if i == j { 1.0 } else { 0.0 };
-            ortho_err = ortho_err.max((dot - target).abs());
-        }
-    }
+            (dot - target).abs()
+        })
+    }));
     let beta = qr_least_squares_f64(8, 2, &a, &y).unwrap();
     let ok = ortho_err < 1e-13 && (beta[0] - 288.15).abs() < 0.08 && (beta[1] + 6.5).abs() < 0.02;
     UseCaseResult::new(
@@ -640,20 +639,35 @@ fn p222_jacobi_symmetric_eigendecomposition_principal_axes() -> UseCaseResult {
         0.1, 0.3, 0.8, 2.0,
     ];
     let eig = jacobi_symmetric_eigen_f64(4, &cov, 40).unwrap();
-    // Verify A v_0 = lambda_0 v_0 and trace invariance
-    let mut max_av_err = 0.0_f64;
-    for r in 0..4 {
-        let av: f64 = (0..4).map(|c| cov[r * 4 + c] * eig.eigenvectors[c * 4]).sum();
-        max_av_err = max_av_err.max((av - eig.eigenvalues[0] * eig.eigenvectors[r * 4]).abs());
-    }
+    // Verify A v_k = lambda_k v_k for all 4 eigenpairs, V^T V = I orthogonality, and trace invariance
+    let cov_ref = &cov;
+    let v_ref = &eig.eigenvectors;
+    let lams = &eig.eigenvalues;
+    let max_av_err = max_nan((0..4).flat_map(|col| {
+        let lam = lams[col];
+        (0..4).map(move |r| {
+            let av: f64 = (0..4).map(|c| cov_ref[r * 4 + c] * v_ref[c * 4 + col]).sum();
+            (av - lam * v_ref[r * 4 + col]).abs()
+        })
+    }));
+    let vtv_err = max_nan((0..4).flat_map(|c1| {
+        (0..4).map(move |c2| {
+            let dot: f64 = (0..4).map(|r| v_ref[r * 4 + c1] * v_ref[r * 4 + c2]).sum();
+            let target = if c1 == c2 { 1.0 } else { 0.0 };
+            (dot - target).abs()
+        })
+    }));
     let trace_sum: f64 = eig.eigenvalues.iter().sum();
-    let ok = max_av_err < 1e-12 && (trace_sum - 14.0).abs() < 1e-12 && eig.eigenvalues[3] > 0.0;
+    let ok = max_av_err < 1e-12
+        && vtv_err < 1e-12
+        && (trace_sum - 14.0).abs() < 1e-12
+        && eig.eigenvalues.iter().all(|&l| l > 0.0);
     UseCaseResult::new(
         "P222",
         CAT20,
         "순환 Jacobi 직교 유사변환 고유값 분해(A = V Λ V^T) 난류 레이놀즈 응력 텐서 주축·대각합 불변성 검증",
         ok,
-        format!("최대고유값 λ1={:.4}, 대각합={trace_sum:.4}(참값 14.0), ||Av1-λ1v1||={max_av_err:.2e}", eig.eigenvalues[0]),
+        format!("최대고유값 λ1={:.4}, 대각합={trace_sum:.4}, ||AV-VΛ||={max_av_err:.2e}, ||V^TV-I||={vtv_err:.2e}", eig.eigenvalues[0]),
     )
 }
 
@@ -845,11 +859,11 @@ fn p228_geometric_multigrid_vcycle_1d_poisson() -> UseCaseResult {
         .map(|i| PI * PI * (PI * (i as f64) * h).sin())
         .collect();
     let (u, res_l2) = multigrid_vcycle_poisson_1d(&rhs, h, 8).unwrap();
-    let max_err = u
-        .iter()
-        .enumerate()
-        .map(|(idx, &ui)| (ui - (PI * ((idx + 1) as f64) * h).sin()).abs())
-        .fold(0.0, f64::max);
+    let max_err = max_nan(
+        u.iter()
+            .enumerate()
+            .map(|(idx, &ui)| (ui - (PI * ((idx + 1) as f64) * h).sin()).abs()),
+    );
     let ok = res_l2 < 1e-6 && max_err < 1.5e-3; // O(h^2) ~ (1/32)^2 ~ 0.00098 discretization accuracy!
     UseCaseResult::new(
         "P228",
@@ -876,7 +890,7 @@ fn p229_lbfgs_armijo_rosenbrock_valley_minimization() -> UseCaseResult {
         (f, g)
     })
     .unwrap();
-    let max_param_err = opt.x.iter().map(|&v| (v - 1.0).abs()).fold(0.0, f64::max);
+    let max_param_err = max_nan(opt.x.iter().map(|&v| (v - 1.0).abs()));
     let ok = opt.f_val < 1e-17 && max_param_err < 1e-8;
     UseCaseResult::new(
         "P229",
@@ -932,12 +946,13 @@ fn p231_fista_lasso_compressed_sensing_wave_source_recovery() -> UseCaseResult {
     }
     let x_hat = fista_lasso(m, n, &a, &b, 0.04, 350).unwrap();
     let active_ok = (x_hat[3] - 2.5).abs() < 0.25 && (x_hat[11] + 1.8).abs() < 0.25;
-    let max_spurious = x_hat
-        .iter()
-        .enumerate()
-        .filter(|&(idx, _)| idx != 3 && idx != 11)
-        .map(|(_, &v)| v.abs())
-        .fold(0.0, f64::max);
+    let max_spurious = max_nan(
+        x_hat
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| idx != 3 && idx != 11)
+            .map(|(_, &v)| v.abs()),
+    );
     let ok = active_ok && max_spurious < 0.15;
     UseCaseResult::new(
         "P231",
@@ -959,11 +974,7 @@ fn p232_admm_lasso_cholesky_consensus_parity() -> UseCaseResult {
     let b = vec![3.2, -1.5, 0.4, 2.8, -0.9, 1.1, -2.0, 0.7, 1.4, -0.6];
     let x_fista = fista_lasso(m, n, &a, &b, 0.35, 500).unwrap();
     let x_admm = admm_lasso(m, n, &a, &b, 0.35, 2.0, 400).unwrap();
-    let max_diff = x_fista
-        .iter()
-        .zip(x_admm.iter())
-        .map(|(u, v)| (u - v).abs())
-        .fold(0.0, f64::max);
+    let max_diff = max_nan(x_fista.iter().zip(x_admm.iter()).map(|(u, v)| (u - v).abs()));
     let nnz = x_admm.iter().filter(|&&v| v.abs() > 1e-4).count();
     let ok = max_diff < 1e-4 && nnz < n;
     UseCaseResult::new(

@@ -58,14 +58,18 @@ pub fn kmeans_plusplus(
     max_iters: usize,
     seed: u64,
 ) -> AxiomResult<KMeansOutcome> {
-    if n == 0 || d == 0 || k == 0 || k > n || data.len() != n * d {
+    let nd = n.checked_mul(d);
+    let Some(kd) = k.checked_mul(d) else {
+        return Err(inv_arg("kmeans_plusplus centroid size overflow"));
+    };
+    if n == 0 || d == 0 || k == 0 || k > n || nd != Some(data.len()) {
         return Err(inv_arg("kmeans_plusplus invalid dimensions"));
     }
     ensure_finite(data, "kmeans_plusplus")?;
 
     let mut rng = Philox4x32::new(seed, 0x4B4D);
     let first = (rng.next_u32x4()[0] as usize) % n;
-    let mut centroids = vec![0.0; k * d];
+    let mut centroids = vec![0.0; kd];
     centroids[..d].copy_from_slice(&data[first * d..(first + 1) * d]);
 
     let mut min_d2 = vec![f64::INFINITY; n];
@@ -74,22 +78,39 @@ pub fn kmeans_plusplus(
         let mut sum_d2 = 0.0;
         for (i, d2_slot) in min_d2.iter_mut().enumerate() {
             let dist2 = sq_dist(&data[i * d..(i + 1) * d], prev_c);
+            if !dist2.is_finite() {
+                return Err(AxiomError::NonFiniteDetected {
+                    index: i,
+                    detail: "kmeans_plusplus distance overflow".to_string(),
+                });
+            }
             if dist2 < *d2_slot {
                 *d2_slot = dist2;
             }
             sum_d2 += *d2_slot;
         }
-        let chosen = if sum_d2 <= 1e-30 {
-            c_idx % n
+        if !sum_d2.is_finite() {
+            return Err(AxiomError::NonFiniteDetected {
+                index: c_idx,
+                detail: "kmeans_plusplus sum_d2 overflow".to_string(),
+            });
+        }
+        let chosen = if sum_d2 <= 0.0 {
+            (first + c_idx) % n
         } else {
             let u = (rng.next_uniform_f32x4()[0] as f64) * sum_d2;
             let mut acc = 0.0;
-            let mut pick = n - 1;
+            let mut pick = min_d2
+                .iter()
+                .rposition(|&w| w > 0.0)
+                .unwrap_or((first + c_idx) % n);
             for (i, &w) in min_d2.iter().enumerate() {
-                acc += w;
-                if acc >= u {
-                    pick = i;
-                    break;
+                if w > 0.0 {
+                    acc += w;
+                    if acc >= u {
+                        pick = i;
+                        break;
+                    }
                 }
             }
             pick
@@ -99,6 +120,7 @@ pub fn kmeans_plusplus(
     }
 
     let mut assignments = vec![0usize; n];
+    let mut best_dists = vec![0.0_f64; n];
     let mut iters = 0usize;
     for it in 0..max_iters.max(1) {
         let mut changed = false;
@@ -108,11 +130,18 @@ pub fn kmeans_plusplus(
             let mut best_d = f64::INFINITY;
             for c in 0..k {
                 let d2 = sq_dist(xi, &centroids[c * d..(c + 1) * d]);
+                if !d2.is_finite() {
+                    return Err(AxiomError::NonFiniteDetected {
+                        index: i,
+                        detail: "kmeans_plusplus assignment distance overflow".to_string(),
+                    });
+                }
                 if d2 < best_d {
                     best_d = d2;
                     best_c = c;
                 }
             }
+            best_dists[i] = best_d;
             if *assign_slot != best_c {
                 *assign_slot = best_c;
                 changed = true;
@@ -123,12 +152,37 @@ pub fn kmeans_plusplus(
             break;
         }
 
-        let mut sums = vec![0.0; k * d];
+        let mut sums = vec![0.0; kd];
         let mut counts = vec![0usize; k];
         for (i, &c) in assignments.iter().enumerate() {
             counts[c] += 1;
             for j in 0..d {
                 sums[c * d + j] += data[i * d + j];
+            }
+        }
+        // Empty-cluster farthest-point re-seeding
+        if counts.contains(&0) {
+            for c in 0..k {
+                if counts[c] == 0 {
+                    let mut far_i = 0usize;
+                    let mut far_d = -1.0_f64;
+                    for (i, &d2) in best_dists.iter().enumerate() {
+                        if counts[assignments[i]] > 1 && d2 > far_d {
+                            far_d = d2;
+                            far_i = i;
+                        }
+                    }
+                    let donor = assignments[far_i];
+                    counts[donor] -= 1;
+                    for j in 0..d {
+                        sums[donor * d + j] -= data[far_i * d + j];
+                        sums[c * d + j] = data[far_i * d + j];
+                    }
+                    counts[c] = 1;
+                    assignments[far_i] = c;
+                    best_dists[far_i] = 0.0;
+                    changed = true;
+                }
             }
         }
         for c in 0..k {
@@ -139,11 +193,21 @@ pub fn kmeans_plusplus(
                 }
             }
         }
+        if !changed && it > 0 {
+            break;
+        }
     }
 
+    ensure_finite(&centroids, "kmeans_plusplus centroids")?;
     let mut inertia = 0.0;
     for (i, &c) in assignments.iter().enumerate() {
         inertia += sq_dist(&data[i * d..(i + 1) * d], &centroids[c * d..(c + 1) * d]);
+    }
+    if !inertia.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "kmeans_plusplus inertia overflow".to_string(),
+        });
     }
     Ok(KMeansOutcome {
         centroids,
@@ -157,23 +221,69 @@ pub fn kmeans_plusplus(
 /// symmetric Normalized Graph Laplacian $L_{\text{sym}} = I - D^{-1/2} W D^{-1/2}$.
 /// Returns `(partition_labels_0_or_1, algebraic_connectivity_lambda2)`.
 pub fn spectral_clustering_2way(n: usize, affinity: &[f64]) -> AxiomResult<(Vec<usize>, f64)> {
-    if n < 2 || affinity.len() != n * n {
+    if n < 2 || n.checked_mul(n) != Some(affinity.len()) {
         return Err(inv_arg("spectral_clustering_2way requires n >= 2"));
     }
     ensure_finite(affinity, "spectral_clustering_2way")?;
+    if affinity.iter().any(|&v| v < 0.0) {
+        return Err(inv_arg(
+            "spectral_clustering_2way requires non-negative affinities",
+        ));
+    }
+
+    // Extract connected components via BFS on symmetrized edges w > 1e-15
+    let mut visited = vec![false; n];
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    let mut queue = Vec::with_capacity(n);
+    for start in 0..n {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        queue.clear();
+        queue.push(start);
+        let mut head = 0usize;
+        while head < queue.len() {
+            let u = queue[head];
+            head += 1;
+            for (v, vis) in visited.iter_mut().enumerate() {
+                if !*vis && u != v {
+                    let w = 0.5 * (affinity[u * n + v] + affinity[v * n + u]);
+                    if w > 1e-15 {
+                        *vis = true;
+                        queue.push(v);
+                    }
+                }
+            }
+        }
+        components.push(queue.clone());
+    }
+
+    if components.len() >= 2 {
+        components.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a[0].cmp(&b[0])));
+        let mut labels = vec![0usize; n];
+        let mut counts = [0usize; 2];
+        for comp in &components {
+            let c = usize::from(counts[1] < counts[0]);
+            for &u in comp {
+                labels[u] = c;
+            }
+            counts[c] += comp.len();
+        }
+        return Ok((labels, 0.0));
+    }
 
     let mut deg = vec![0.0; n];
     for i in 0..n {
         let mut s = 0.0;
         for j in 0..n {
-            let w = 0.5 * (affinity[i * n + j] + affinity[j * n + i]);
-            if w < 0.0 {
-                return Err(inv_arg("spectral_clustering_2way requires non-negative affinities"));
+            if i != j {
+                s += 0.5 * (affinity[i * n + j] + affinity[j * n + i]);
             }
-            s += if i == j { 0.0 } else { w };
         }
         deg[i] = s;
     }
+    ensure_finite(&deg, "spectral_clustering_2way deg")?;
 
     let mut l_sym = vec![0.0; n * n];
     for i in 0..n {
@@ -181,7 +291,7 @@ pub fn spectral_clustering_2way(n: usize, affinity: &[f64]) -> AxiomResult<(Vec<
         for j in (i + 1)..n {
             let w = 0.5 * (affinity[i * n + j] + affinity[j * n + i]);
             if deg[i] > 1e-15 && deg[j] > 1e-15 {
-                let val = -w / (deg[i] * deg[j]).sqrt();
+                let val = -w / (deg[i].sqrt() * deg[j].sqrt());
                 l_sym[i * n + j] = val;
                 l_sym[j * n + i] = val;
             }
@@ -192,10 +302,20 @@ pub fn spectral_clustering_2way(n: usize, affinity: &[f64]) -> AxiomResult<(Vec<
     // and Fiedler vector (2nd smallest eigenvalue lambda_2) is col n-2!
     let eig = jacobi_symmetric_eigen_f64(n, &l_sym, 40)?;
     let fiedler_col = n - 2;
-    let lambda2 = eig.eigenvalues[fiedler_col];
-    let labels: Vec<usize> = (0..n)
-        .map(|row| usize::from(eig.eigenvectors[row * n + fiedler_col] >= 0.0))
+    let lambda2 = eig.eigenvalues[fiedler_col].max(0.0);
+    let v2: Vec<f64> = (0..n)
+        .map(|row| eig.eigenvectors[row * n + fiedler_col])
         .collect();
+    let mut labels: Vec<usize> = v2.iter().map(|&v| usize::from(v >= 0.0)).collect();
+    let ones: usize = labels.iter().sum();
+    if ones == 0 || ones == n {
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&a, &b| v2[a].total_cmp(&v2[b]).then_with(|| a.cmp(&b)));
+        let half = n / 2;
+        for (rank, &idx) in order.iter().enumerate() {
+            labels[idx] = usize::from(rank >= half);
+        }
+    }
     Ok((labels, lambda2))
 }
 
@@ -207,21 +327,44 @@ pub fn dbscan_cluster(
     eps: f64,
     min_pts: usize,
 ) -> AxiomResult<Vec<i32>> {
-    if n == 0 || d == 0 || data.len() != n * d || !eps.is_finite() || eps <= 0.0 || min_pts == 0 {
+    if n == 0
+        || d == 0
+        || n.checked_mul(d) != Some(data.len())
+        || !eps.is_finite()
+        || eps <= 0.0
+        || min_pts == 0
+    {
         return Err(inv_arg("dbscan_cluster invalid inputs"));
     }
     ensure_finite(data, "dbscan_cluster")?;
 
-    let eps2 = eps * eps;
+    let within_eps = |a: &[f64], b: &[f64]| -> bool {
+        let mut acc = 0.0_f64;
+        for (&xa, &xb) in a.iter().zip(b.iter()) {
+            let diff = xa - xb;
+            let u = if diff.is_finite() {
+                diff / eps
+            } else {
+                (xa / eps) - (xb / eps)
+            };
+            acc += u * u;
+            if acc > 1.0 {
+                return false;
+            }
+        }
+        acc <= 1.0
+    };
+
     let region_query = |pt: usize| -> Vec<usize> {
         let x = &data[pt * d..(pt + 1) * d];
         (0..n)
-            .filter(|&q| sq_dist(x, &data[q * d..(q + 1) * d]) <= eps2)
+            .filter(|&q| within_eps(x, &data[q * d..(q + 1) * d]))
             .collect()
     };
 
     // -2 = unvisited, -1 = noise, >= 0 = cluster_id
     let mut labels = vec![-2i32; n];
+    let mut queued = vec![false; n];
     let mut cluster_id = 0i32;
 
     for i in 0..n {
@@ -234,7 +377,13 @@ pub fn dbscan_cluster(
             continue;
         }
         labels[i] = cluster_id;
-        let mut seeds = neighbors;
+        let mut seeds = Vec::with_capacity(neighbors.len());
+        for nb in neighbors {
+            if !queued[nb] {
+                queued[nb] = true;
+                seeds.push(nb);
+            }
+        }
         let mut head = 0usize;
         while head < seeds.len() {
             let q = seeds[head];
@@ -249,11 +398,15 @@ pub fn dbscan_cluster(
             let q_neighbors = region_query(q);
             if q_neighbors.len() >= min_pts {
                 for nb in q_neighbors {
-                    if !seeds.contains(&nb) {
+                    if !queued[nb] {
+                        queued[nb] = true;
                         seeds.push(nb);
                     }
                 }
             }
+        }
+        for &s in &seeds {
+            queued[s] = false;
         }
         cluster_id += 1;
     }
@@ -276,6 +429,9 @@ pub struct Gmm1DOutcome {
 /// 1D Gaussian Mixture Model via Expectation-Maximization (EM) with log-sum-exp E-step.
 pub fn gmm_em_1d(data: &[f64], k: usize, max_iters: usize) -> AxiomResult<Gmm1DOutcome> {
     let n = data.len();
+    let Some(nk_len) = n.checked_mul(k) else {
+        return Err(inv_arg("gmm_em_1d responsibility buffer overflow"));
+    };
     if n == 0 || k == 0 || k > n {
         return Err(inv_arg("gmm_em_1d invalid k or empty data"));
     }
@@ -287,16 +443,46 @@ pub fn gmm_em_1d(data: &[f64], k: usize, max_iters: usize) -> AxiomResult<Gmm1DO
     let mut means: Vec<f64> = (0..k)
         .map(|c| sorted[((2 * c + 1) * n) / (2 * k)])
         .collect();
-    let global_mean = data.iter().sum::<f64>() / (n as f64);
-    let global_var = (data
+    let inv_n = 1.0 / (n as f64);
+    let global_mean: f64 = data.iter().map(|&x| x * inv_n).sum();
+    if !global_mean.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "gmm_em_1d global_mean overflow".to_string(),
+        });
+    }
+    let max_dev = data
         .iter()
-        .map(|&x| (x - global_mean) * (x - global_mean))
-        .sum::<f64>()
-        / (n as f64))
-        .max(1e-3);
-    let mut variances = vec![global_var / (k as f64); k];
+        .fold(0.0_f64, |acc, &x| acc.max((x - global_mean).abs()));
+    if !max_dev.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "gmm_em_1d max_dev overflow".to_string(),
+        });
+    }
+    let raw_global_var = if max_dev == 0.0 {
+        0.0
+    } else {
+        let unit_var: f64 = data
+            .iter()
+            .map(|&x| {
+                let u = (x - global_mean) / max_dev;
+                u * u
+            })
+            .sum::<f64>()
+            * inv_n;
+        (unit_var * max_dev) * max_dev
+    };
+    if !raw_global_var.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "gmm_em_1d global_var overflow".to_string(),
+        });
+    }
+    let global_var = raw_global_var.max(1e-3);
+    let mut variances = vec![(global_var / (k as f64)).max(1e-6); k];
 
-    let mut resp = vec![0.0; n * k];
+    let mut resp = vec![0.0; nk_len];
     let mut prev_ll = f64::NEG_INFINITY;
     let mut log_lik = prev_ll;
 
@@ -307,18 +493,41 @@ pub fn gmm_em_1d(data: &[f64], k: usize, max_iters: usize) -> AxiomResult<Gmm1DO
             let mut max_lp = f64::NEG_INFINITY;
             for c in 0..k {
                 let var = variances[c].max(1e-6);
+                let diff = x - means[c];
                 let lp = weights[c].max(1e-15).ln()
-                    - 0.5 * ((2.0 * PI * var).ln() + (x - means[c]) * (x - means[c]) / var);
-                log_p[c] = lp;
-                if lp > max_lp {
-                    max_lp = lp;
+                    - 0.5 * ((2.0 * PI * var).ln() + (diff * diff) / var);
+                log_p[c] = if lp.is_nan() { f64::NEG_INFINITY } else { lp };
+                if log_p[c] > max_lp {
+                    max_lp = log_p[c];
                 }
             }
-            let sum_exp: f64 = log_p.iter().map(|&lp| (lp - max_lp).exp()).sum();
-            let lse = max_lp + sum_exp.ln();
-            log_lik += lse;
-            for c in 0..k {
-                resp[i * k + c] = (log_p[c] - lse).exp();
+            if !max_lp.is_finite() {
+                let mut nearest_c = 0usize;
+                let mut nearest_dist = f64::INFINITY;
+                for (c, &mu) in means.iter().enumerate() {
+                    let dist = (x - mu).abs();
+                    if dist < nearest_dist {
+                        nearest_dist = dist;
+                        nearest_c = c;
+                    }
+                }
+                for c in 0..k {
+                    resp[i * k + c] = if c == nearest_c { 1.0 } else { 0.0 };
+                }
+                let var_nc = variances[nearest_c].max(1e-6);
+                let pen = -0.5 * ((x - means[nearest_c]).powi(2) / var_nc);
+                log_lik += if pen.is_finite() {
+                    pen.max(-1e300)
+                } else {
+                    -1e300
+                };
+            } else {
+                let sum_exp: f64 = log_p.iter().map(|&lp| (lp - max_lp).exp()).sum();
+                let lse = max_lp + sum_exp.ln();
+                log_lik += lse;
+                for c in 0..k {
+                    resp[i * k + c] = (log_p[c] - lse).exp();
+                }
             }
         }
 
@@ -328,19 +537,43 @@ pub fn gmm_em_1d(data: &[f64], k: usize, max_iters: usize) -> AxiomResult<Gmm1DO
         prev_ll = log_lik;
 
         for c in 0..k {
-            let nk: f64 = (0..n).map(|i| resp[i * k + c]).sum::<f64>().max(1e-12);
-            weights[c] = nk / (n as f64);
-            let mu: f64 = (0..n).map(|i| resp[i * k + c] * data[i]).sum::<f64>() / nk;
-            means[c] = mu;
-            let var: f64 = (0..n)
-                .map(|i| {
-                    let d = data[i] - mu;
-                    resp[i * k + c] * d * d
-                })
-                .sum::<f64>()
-                / nk;
-            variances[c] = var.max(1e-6);
+            let sum_resp: f64 = (0..n).map(|i| resp[i * k + c]).sum();
+            if sum_resp <= 1e-12 {
+                weights[c] = 0.0;
+            } else {
+                weights[c] = sum_resp * inv_n;
+                let mu: f64 = (0..n)
+                    .map(|i| (resp[i * k + c] / sum_resp) * data[i])
+                    .sum();
+                means[c] = mu;
+                let var: f64 = (0..n)
+                    .map(|i| {
+                        let w_i = resp[i * k + c] / sum_resp;
+                        let d = data[i] - mu;
+                        (w_i * d) * d
+                    })
+                    .sum();
+                variances[c] = var.max(1e-6);
+            }
         }
+        let w_sum: f64 = weights.iter().sum();
+        if w_sum > 0.0 && w_sum.is_finite() {
+            for w in &mut weights {
+                *w /= w_sum;
+            }
+        } else {
+            weights.fill(1.0 / (k as f64));
+        }
+    }
+
+    ensure_finite(&weights, "gmm_em_1d weights")?;
+    ensure_finite(&means, "gmm_em_1d means")?;
+    ensure_finite(&variances, "gmm_em_1d variances")?;
+    if !log_lik.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "gmm_em_1d non-finite log_likelihood".to_string(),
+        });
     }
 
     // Sort components ascending by mean for deterministic identification
@@ -371,10 +604,16 @@ pub fn hmm_forward_and_viterbi(
     obs: &[usize],
 ) -> AxiomResult<HmmOutcome> {
     let s_num = init_prob.len();
-    if s_num == 0 || trans.len() != s_num * s_num || emit.is_empty() || !emit.len().is_multiple_of(s_num) || obs.is_empty() {
+    if s_num == 0 || emit.is_empty() || !emit.len().is_multiple_of(s_num) || obs.is_empty() {
         return Err(inv_arg("hmm_forward_and_viterbi invalid dimensions"));
     }
     let m_obs = emit.len() / s_num;
+    if s_num.checked_mul(s_num) != Some(trans.len())
+        || s_num.checked_mul(m_obs) != Some(emit.len())
+        || obs.len().checked_mul(s_num).is_none()
+    {
+        return Err(inv_arg("hmm_forward_and_viterbi dimension overflow"));
+    }
     if obs.iter().any(|&o| o >= m_obs) {
         return Err(inv_arg("hmm_forward_and_viterbi observation symbol out of range"));
     }
@@ -382,9 +621,41 @@ pub fn hmm_forward_and_viterbi(
     ensure_finite(trans, "hmm trans")?;
     ensure_finite(emit, "hmm emit")?;
 
-    let ln_safe = |p: f64| p.max(1e-300).ln();
+    if init_prob.iter().any(|&p| p < 0.0)
+        || trans.iter().any(|&p| p < 0.0)
+        || emit.iter().any(|&p| p < 0.0)
+    {
+        return Err(inv_arg(
+            "hmm_forward_and_viterbi probabilities must be non-negative",
+        ));
+    }
+    let init_sum: f64 = init_prob.iter().sum();
+    if !init_sum.is_finite() || (init_sum - 1.0).abs() > 1e-5 {
+        return Err(inv_arg("hmm_forward_and_viterbi init_prob must sum to 1"));
+    }
+    for s in 0..s_num {
+        let tr_sum: f64 = trans[s * s_num..(s + 1) * s_num].iter().sum();
+        if !tr_sum.is_finite() || (tr_sum - 1.0).abs() > 1e-5 {
+            return Err(inv_arg("hmm_forward_and_viterbi trans rows must sum to 1"));
+        }
+        let em_sum: f64 = emit[s * m_obs..(s + 1) * m_obs].iter().sum();
+        if !em_sum.is_finite() || (em_sum - 1.0).abs() > 1e-5 {
+            return Err(inv_arg("hmm_forward_and_viterbi emit rows must sum to 1"));
+        }
+    }
+
+    let ln_safe = |p: f64| -> f64 {
+        if p <= 0.0 {
+            f64::NEG_INFINITY
+        } else {
+            p.ln()
+        }
+    };
     let lse_slice = |xs: &[f64]| -> f64 {
         let m = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if m == f64::NEG_INFINITY {
+            return f64::NEG_INFINITY;
+        }
         m + xs.iter().map(|&v| (v - m).exp()).sum::<f64>().ln()
     };
 
@@ -463,11 +734,18 @@ pub struct SvmRbfModel {
 
 impl SvmRbfModel {
     pub fn decision(&self, x_query: &[f64]) -> f64 {
+        assert_eq!(
+            x_query.len(),
+            self.d,
+            "SvmRbfModel::decision query length mismatch"
+        );
         let n = self.labels.len();
         let mut s = self.bias;
         for i in 0..n {
             if self.alphas[i] > 1e-12 {
-                let k = (-self.gamma * sq_dist(&self.support_x[i * self.d..(i + 1) * self.d], x_query)).exp();
+                let k = (-self.gamma
+                    * sq_dist(&self.support_x[i * self.d..(i + 1) * self.d], x_query))
+                .exp();
                 s += self.alphas[i] * self.labels[i] * k;
             }
         }
@@ -493,13 +771,34 @@ pub fn svm_rbf_smo_train(
     c_reg: f64,
     max_passes: usize,
 ) -> AxiomResult<SvmRbfModel> {
-    if n < 2 || d == 0 || x.len() != n * d || y.len() != n || gamma <= 0.0 || c_reg <= 0.0 {
+    let Some(nn) = n.checked_mul(n) else {
+        return Err(inv_arg("svm_rbf_smo_train kernel matrix overflow"));
+    };
+    if n < 2
+        || d == 0
+        || n.checked_mul(d) != Some(x.len())
+        || y.len() != n
+        || !gamma.is_finite()
+        || gamma <= 0.0
+        || !c_reg.is_finite()
+        || c_reg <= 0.0
+    {
         return Err(inv_arg("svm_rbf_smo_train invalid inputs"));
     }
     ensure_finite(x, "svm_rbf_smo_train x")?;
     ensure_finite(y, "svm_rbf_smo_train y")?;
+    if !y
+        .iter()
+        .all(|&yi| (yi - 1.0).abs() < 1e-12 || (yi + 1.0).abs() < 1e-12)
+        || !y.iter().any(|&yi| yi > 0.0)
+        || !y.iter().any(|&yi| yi < 0.0)
+    {
+        return Err(inv_arg(
+            "svm_rbf_smo_train requires binary {-1, +1} labels with both classes present",
+        ));
+    }
 
-    let mut kmat = vec![0.0; n * n];
+    let mut kmat = vec![0.0; nn];
     for i in 0..n {
         kmat[i * n + i] = 1.0;
         for j in (i + 1)..n {
@@ -514,6 +813,8 @@ pub fn svm_rbf_smo_train(
     let tol = 1e-5;
     let mut passes = 0usize;
     let mut step_counter = 0usize;
+    let pass_limit = max_passes.max(5);
+    let step_limit = pass_limit.saturating_mul(n).saturating_mul(4);
 
     let eval_f = |idx: usize, alphas: &[f64], b_cur: f64| -> f64 {
         let mut s = b_cur;
@@ -525,7 +826,7 @@ pub fn svm_rbf_smo_train(
         s
     };
 
-    while passes < max_passes.max(5) && step_counter < max_passes.max(5) * n * 4 {
+    while passes < pass_limit && step_counter < step_limit {
         let mut num_changed = 0usize;
         for i in 0..n {
             let ei = eval_f(i, &alphas, b) - y[i];
@@ -537,11 +838,17 @@ pub fn svm_rbf_smo_train(
                 let aj_old = alphas[j];
 
                 let (low, high) = if (y[i] - y[j]).abs() > 0.5 {
-                    ((aj_old - ai_old).max(0.0), c_reg.min(c_reg + aj_old - ai_old))
+                    (
+                        (aj_old - ai_old).max(0.0),
+                        c_reg.min(c_reg + aj_old - ai_old),
+                    )
                 } else {
-                    ((ai_old + aj_old - c_reg).max(0.0), c_reg.min(ai_old + aj_old))
+                    (
+                        (ai_old + aj_old - c_reg).max(0.0),
+                        c_reg.min(ai_old + aj_old),
+                    )
                 };
-                if (high - low).abs() < 1e-12 {
+                if low >= high - 1e-12 {
                     continue;
                 }
                 let eta = 2.0 * kmat[i * n + j] - kmat[i * n + i] - kmat[j * n + j];
@@ -581,6 +888,14 @@ pub fn svm_rbf_smo_train(
         }
     }
 
+    ensure_finite(&alphas, "svm_rbf_smo_train alphas")?;
+    if !b.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "svm_rbf_smo_train non-finite bias".to_string(),
+        });
+    }
+
     Ok(SvmRbfModel {
         d,
         gamma,
@@ -610,29 +925,40 @@ pub fn kernel_ridge_regression_rbf(
     let d = cfg.d;
     if n == 0
         || d == 0
-        || x_train.len() != n * d
+        || n.checked_mul(d) != Some(x_train.len())
         || x_test.is_empty()
         || !x_test.len().is_multiple_of(d)
+        || !cfg.gamma.is_finite()
         || cfg.gamma <= 0.0
+        || !cfg.alpha.is_finite()
         || cfg.alpha <= 0.0
     {
         return Err(inv_arg("kernel_ridge_regression_rbf invalid inputs"));
     }
+    let n_test = x_test.len() / d;
+    if n_test.checked_mul(d) != Some(x_test.len()) {
+        return Err(inv_arg("kernel_ridge_regression_rbf test size overflow"));
+    }
+    let Some(nn) = n.checked_mul(n) else {
+        return Err(inv_arg("kernel_ridge_regression_rbf kernel matrix overflow"));
+    };
     ensure_finite(x_train, "krr x_train")?;
     ensure_finite(y_train, "krr y_train")?;
     ensure_finite(x_test, "krr x_test")?;
 
-    let mut k_reg = vec![0.0; n * n];
+    let mut k_reg = vec![0.0; nn];
     for i in 0..n {
         k_reg[i * n + i] = 1.0 + cfg.alpha;
         for j in (i + 1)..n {
-            let kv = (-cfg.gamma * sq_dist(&x_train[i * d..(i + 1) * d], &x_train[j * d..(j + 1) * d])).exp();
+            let kv = (-cfg.gamma
+                * sq_dist(&x_train[i * d..(i + 1) * d], &x_train[j * d..(j + 1) * d]))
+            .exp();
             k_reg[i * n + j] = kv;
             k_reg[j * n + i] = kv;
         }
     }
+    ensure_finite(&k_reg, "krr k_reg")?;
     let dual_w = cholesky_solve_f64(n, &k_reg, y_train)?;
-    let n_test = x_test.len() / d;
     let mut preds = Vec::with_capacity(n_test);
     for t in 0..n_test {
         let xt = &x_test[t * d..(t + 1) * d];
@@ -643,6 +969,7 @@ pub fn kernel_ridge_regression_rbf(
         }
         preds.push(s);
     }
+    ensure_finite(&preds, "krr preds")?;
     Ok(preds)
 }
 
@@ -674,7 +1001,8 @@ fn best_stump_1d(xs: &[f64], targets: &[f64]) -> (f64, f64, f64) {
     if xs.is_empty() {
         return (0.0, 0.0, 0.0);
     }
-    let mean = targets.iter().sum::<f64>() / (targets.len() as f64);
+    let inv_len = 1.0 / (targets.len() as f64);
+    let mean: f64 = targets.iter().map(|&v| v * inv_len).sum();
     if xs.len() == 1 {
         return (xs[0], mean, mean);
     }
@@ -693,7 +1021,7 @@ fn best_stump_1d(xs: &[f64], targets: &[f64]) -> (f64, f64, f64) {
         left_sum += targets[i];
         let x_cur = xs[i];
         let x_nxt = xs[idx[pos + 1]];
-        if (x_nxt - x_cur).abs() < 1e-14 {
+        if x_cur >= x_nxt {
             continue;
         }
         let n_l = (pos + 1) as f64;
@@ -702,7 +1030,8 @@ fn best_stump_1d(xs: &[f64], targets: &[f64]) -> (f64, f64, f64) {
         let gain = (left_sum * left_sum) / n_l + (right_sum * right_sum) / n_r;
         if gain > best_gain {
             best_gain = gain;
-            best_thresh = 0.5 * (x_cur + x_nxt);
+            let mid = 0.5 * x_cur + 0.5 * x_nxt;
+            best_thresh = if mid < x_nxt { mid } else { x_cur };
             best_l = left_sum / n_l;
             best_r = right_sum / n_r;
         }
@@ -720,15 +1049,23 @@ pub fn gbdt_fit_predict_1d(
     lr: f64,
 ) -> AxiomResult<(Vec<f64>, Vec<f64>)> {
     let n = x_train.len();
-    if n < 2 || y_train.len() != n || x_test.is_empty() || lr <= 0.0 {
+    if n < 2
+        || y_train.len() != n
+        || x_test.is_empty()
+        || n_trees == 0
+        || !lr.is_finite()
+        || lr <= 0.0
+    {
         return Err(inv_arg("gbdt_fit_predict_1d invalid inputs"));
     }
     ensure_finite(x_train, "gbdt x_train")?;
     ensure_finite(y_train, "gbdt y_train")?;
     ensure_finite(x_test, "gbdt x_test")?;
 
-    let base = y_train.iter().sum::<f64>() / (n as f64);
+    let inv_n = 1.0 / (n as f64);
+    let base: f64 = y_train.iter().map(|&y| y * inv_n).sum();
     let mut f_train = vec![base; n];
+    ensure_finite(&f_train, "gbdt base")?;
     let mut trees = Vec::with_capacity(n_trees);
 
     for _ in 0..n_trees {
@@ -737,6 +1074,7 @@ pub fn gbdt_fit_predict_1d(
             .zip(f_train.iter())
             .map(|(&y, &f)| y - f)
             .collect();
+        ensure_finite(&residuals, "gbdt residuals")?;
         let (root_t, _, _) = best_stump_1d(x_train, &residuals);
         let mut xl = Vec::new();
         let mut rl = Vec::new();
@@ -765,10 +1103,12 @@ pub fn gbdt_fit_predict_1d(
         trees.push(tree);
     }
 
+    ensure_finite(&f_train, "gbdt f_train")?;
     let f_test: Vec<f64> = x_test
         .iter()
         .map(|&xt| base + trees.iter().map(|t| lr * t.predict(xt)).sum::<f64>())
         .collect();
+    ensure_finite(&f_test, "gbdt f_test")?;
     Ok((f_train, f_test))
 }
 
@@ -793,7 +1133,16 @@ pub fn rts_kalman_smoother_1d(
     obs: &[f64],
 ) -> AxiomResult<(Vec<f64>, Vec<f64>)> {
     let t_len = obs.len();
-    if t_len == 0 || model.q_var <= 0.0 || model.r_var <= 0.0 || model.p0 <= 0.0 {
+    if t_len == 0
+        || !model.x0.is_finite()
+        || !model.f_trans.is_finite()
+        || !model.q_var.is_finite()
+        || model.q_var <= 0.0
+        || !model.r_var.is_finite()
+        || model.r_var <= 0.0
+        || !model.p0.is_finite()
+        || model.p0 <= 0.0
+    {
         return Err(inv_arg("rts_kalman_smoother_1d invalid parameters"));
     }
     ensure_finite(obs, "rts_kalman_smoother_1d")?;
@@ -822,10 +1171,16 @@ pub fn rts_kalman_smoother_1d(
     let mut x_smooth = x_filt.clone();
     let mut p_smooth = p_filt.clone();
     for t in (0..(t_len - 1)).rev() {
-        let c_gain = p_filt[t] * model.f_trans / p_pred[t + 1].max(1e-30);
+        let c_gain = if p_pred[t + 1] > 0.0 {
+            p_filt[t] * model.f_trans / p_pred[t + 1]
+        } else {
+            0.0
+        };
         x_smooth[t] = x_filt[t] + c_gain * (x_smooth[t + 1] - x_pred[t + 1]);
         p_smooth[t] = p_filt[t] + c_gain * c_gain * (p_smooth[t + 1] - p_pred[t + 1]);
     }
+    ensure_finite(&x_filt, "rts_kalman_smoother_1d x_filt")?;
+    ensure_finite(&x_smooth, "rts_kalman_smoother_1d x_smooth")?;
     Ok((x_filt, x_smooth))
 }
 
@@ -838,8 +1193,18 @@ pub fn particle_filter_smc_1d(
     obs_std: f64,
     seed: u64,
 ) -> AxiomResult<Vec<f64>> {
-    if obs.is_empty() || n_particles < 8 || proc_std <= 0.0 || obs_std <= 0.0 {
+    if obs.is_empty()
+        || n_particles < 8
+        || !proc_std.is_finite()
+        || proc_std <= 0.0
+        || !obs_std.is_finite()
+        || obs_std <= 0.0
+    {
         return Err(inv_arg("particle_filter_smc_1d invalid arguments"));
+    }
+    let inv_2r2 = 0.5 / (obs_std * obs_std);
+    if !inv_2r2.is_finite() {
+        return Err(inv_arg("particle_filter_smc_1d obs_std variance underflow"));
     }
     ensure_finite(obs, "particle_filter_smc_1d")?;
 
@@ -847,36 +1212,65 @@ pub fn particle_filter_smc_1d(
     let mut particles: Vec<f64> = (0..n_particles)
         .map(|_| (rng.next_normal_f32x4()[0] as f64) * proc_std)
         .collect();
+    ensure_finite(&particles, "particle_filter_smc_1d init_particles")?;
     let mut weights = vec![1.0 / (n_particles as f64); n_particles];
     let mut estimates = Vec::with_capacity(obs.len());
-    let inv_2r2 = 0.5 / (obs_std * obs_std);
 
     for &yt in obs {
-        // Propagate + weight in log domain
+        // Propagate + accumulate prior weights in log domain
         let mut log_w = vec![0.0; n_particles];
+        let mut abs_diffs = vec![f64::INFINITY; n_particles];
         let mut max_lw = f64::NEG_INFINITY;
-        for (p, lw_slot) in particles.iter_mut().zip(log_w.iter_mut()) {
+        for i in 0..n_particles {
             let z = rng.next_normal_f32x4()[0] as f64;
-            *p = 0.85 * (*p) + proc_std * z;
-            let y_hat = 0.1 * (*p) * (*p) * (*p) + (*p);
+            let p = 0.85 * particles[i] + proc_std * z;
+            if !p.is_finite() {
+                return Err(AxiomError::NonFiniteDetected {
+                    index: i,
+                    detail: "particle_filter_smc_1d particle state overflow".to_string(),
+                });
+            }
+            particles[i] = p;
+            let y_hat = 0.1 * p * p * p + p;
             let diff = yt - y_hat;
-            let lw = -diff * diff * inv_2r2;
-            *lw_slot = lw;
-            if lw > max_lw {
-                max_lw = lw;
+            abs_diffs[i] = if diff.is_finite() {
+                diff.abs()
+            } else if y_hat.is_finite() {
+                (0.5 * yt - 0.5 * y_hat).abs()
+            } else {
+                f64::INFINITY
+            };
+            let lw = weights[i].max(1e-300).ln() - diff * diff * inv_2r2;
+            let lw_clean = if lw.is_nan() { f64::NEG_INFINITY } else { lw };
+            log_w[i] = lw_clean;
+            if lw_clean > max_lw {
+                max_lw = lw_clean;
             }
         }
-        let mut sum_w = 0.0;
-        for (w_slot, &lw) in weights.iter_mut().zip(log_w.iter()) {
-            *w_slot = (lw - max_lw).exp();
-            sum_w += *w_slot;
+
+        if !max_lw.is_finite() {
+            let best_i = (0..n_particles)
+                .min_by(|&a, &b| abs_diffs[a].total_cmp(&abs_diffs[b]))
+                .unwrap_or(0);
+            for (i, w_slot) in weights.iter_mut().enumerate() {
+                *w_slot = if i == best_i { 1.0 } else { 0.0 };
+            }
+        } else {
+            let mut sum_w = 0.0;
+            for (w_slot, &lw) in weights.iter_mut().zip(log_w.iter()) {
+                *w_slot = (lw - max_lw).exp();
+                sum_w += *w_slot;
+            }
+            for w_slot in &mut weights {
+                *w_slot /= sum_w;
+            }
         }
+
         let mut mean_est = 0.0;
         let mut sum_w2 = 0.0;
-        for (w_slot, &p) in weights.iter_mut().zip(particles.iter()) {
-            *w_slot /= sum_w;
-            mean_est += (*w_slot) * p;
-            sum_w2 += (*w_slot) * (*w_slot);
+        for (&w, &p) in weights.iter().zip(particles.iter()) {
+            mean_est += w * p;
+            sum_w2 += w * w;
         }
         estimates.push(mean_est);
 
@@ -903,6 +1297,7 @@ pub fn particle_filter_smc_1d(
             weights.fill(1.0 / (n_particles as f64));
         }
     }
+    ensure_finite(&estimates, "particle_filter_smc_1d estimates")?;
     Ok(estimates)
 }
 
@@ -919,13 +1314,24 @@ pub fn hmc_sample_1d<F>(
 where
     F: FnMut(f64) -> (f64, f64),
 {
-    if !x0.is_finite() || step_eps <= 0.0 || leapfrog_steps == 0 || n_samples == 0 {
+    if !x0.is_finite()
+        || !step_eps.is_finite()
+        || step_eps <= 0.0
+        || leapfrog_steps == 0
+        || n_samples == 0
+    {
         return Err(inv_arg("hmc_sample_1d invalid hyperparameters"));
     }
 
     let mut rng = Philox4x32::new(seed, 0x484D_4301);
     let mut q = x0;
     let (mut cur_lp, mut cur_grad) = log_prob_and_grad(q);
+    if !cur_lp.is_finite() || !cur_grad.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "hmc_sample_1d initial log_prob or grad non-finite".to_string(),
+        });
+    }
     let mut samples = Vec::with_capacity(n_samples);
     let mut accepted = 0usize;
 
@@ -951,7 +1357,14 @@ where
         let prop_h = -prop_lp + 0.5 * p_prop * p_prop;
         let log_accept = cur_h - prop_h;
         let u = (rng.next_uniform_f32x4()[0] as f64).max(1e-12);
-        if prop_h.is_finite() && u.ln() < log_accept {
+        if q_prop.is_finite()
+            && p_prop.is_finite()
+            && prop_lp.is_finite()
+            && prop_grad.is_finite()
+            && prop_h.is_finite()
+            && log_accept.is_finite()
+            && u.ln() < log_accept
+        {
             q = q_prop;
             cur_lp = prop_lp;
             cur_grad = prop_grad;
@@ -959,6 +1372,7 @@ where
         }
         samples.push(q);
     }
+    ensure_finite(&samples, "hmc_sample_1d samples")?;
     Ok((samples, (accepted as f64) / (n_samples as f64)))
 }
 
@@ -971,6 +1385,7 @@ pub fn pagerank_power_iteration(
 ) -> AxiomResult<Vec<f64>> {
     if n == 0
         || out_edges.len() != n
+        || !damping.is_finite()
         || !(0.0..1.0).contains(&damping)
         || out_edges.iter().any(|r| r.iter().any(|&v| v >= n))
     {
@@ -1008,6 +1423,7 @@ pub fn pagerank_power_iteration(
             break;
         }
     }
+    ensure_finite(&rank, "pagerank_power_iteration")?;
     Ok(rank)
 }
 
@@ -1018,19 +1434,27 @@ pub fn conformal_prediction_quantile(
     alpha_miscoverage: f64,
 ) -> AxiomResult<f64> {
     let n = cal_abs_residuals.len();
-    if n == 0 || !(0.0..1.0).contains(&alpha_miscoverage) {
+    if n == 0 || !alpha_miscoverage.is_finite() || !(0.0..1.0).contains(&alpha_miscoverage) {
         return Err(inv_arg("conformal_prediction_quantile invalid inputs"));
     }
     ensure_finite(cal_abs_residuals, "conformal_prediction_quantile")?;
     if cal_abs_residuals.iter().any(|&r| r < 0.0) {
-        return Err(inv_arg("conformal_prediction_quantile requires non-negative residuals"));
+        return Err(inv_arg(
+            "conformal_prediction_quantile requires non-negative residuals",
+        ));
+    }
+
+    let raw = ((n + 1) as f64) * (1.0 - alpha_miscoverage);
+    let rank_1based = (raw - 1e-12).ceil() as usize;
+    if rank_1based == 0 || rank_1based > n {
+        return Err(inv_arg(
+            "conformal_prediction_quantile requires (n + 1) * alpha >= 1",
+        ));
     }
 
     let mut sorted = cal_abs_residuals.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
-    let rank_1based = (((n + 1) as f64) * (1.0 - alpha_miscoverage)).ceil() as usize;
-    let idx = rank_1based.clamp(1, n) - 1;
-    Ok(sorted[idx])
+    Ok(sorted[rank_1based - 1])
 }
 
 #[cfg(test)]
@@ -1071,5 +1495,127 @@ mod tests {
         )
         .unwrap();
         assert_eq!(hmm.viterbi_states, vec![0, 0, 0, 1, 1, 1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "SvmRbfModel::decision query length mismatch")]
+    fn svm_decision_panics_cleanly_on_query_dim_mismatch() {
+        let xor_x = vec![-1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0];
+        let xor_y = vec![-1.0, 1.0, 1.0, -1.0];
+        let svm = svm_rbf_smo_train(4, 2, &xor_x, &xor_y, 1.0, 10.0, 10).unwrap();
+        let _ = svm.decision(&[0.0]);
+    }
+
+    #[test]
+    fn adversarial_classical_ml_hardening_guards() {
+        // [II-C02] SVM invalid labels [2, 2, -2], single-class [-1, -1, -1], and NaN hyperparams
+        assert!(svm_rbf_smo_train(3, 1, &[0.0, 1.0, 2.0], &[2.0, 2.0, -2.0], 1.0, 1.0, 10).is_err());
+        assert!(
+            svm_rbf_smo_train(3, 1, &[0.0, 1.0, 2.0], &[-1.0, -1.0, -1.0], 1.0, 1.0, 10).is_err()
+        );
+        assert!(
+            svm_rbf_smo_train(2, 1, &[0.0, 1.0], &[-1.0, 1.0], f64::NAN, 1.0, 10).is_err()
+        );
+
+        // [II-H01] Disconnected 2-component graph produces non-empty zero-cut partition (lambda2 == 0)
+        let disconn = vec![
+            0.0, 5.0, 0.0, 0.0, //
+            5.0, 0.0, 0.0, 0.0, //
+            0.0, 0.0, 0.0, 3.0, //
+            0.0, 0.0, 3.0, 0.0,
+        ];
+        let (labels, lam2) = spectral_clustering_2way(4, &disconn).unwrap();
+        assert_eq!(lam2, 0.0);
+        assert_eq!(labels[0], labels[1]);
+        assert_eq!(labels[2], labels[3]);
+        assert_ne!(labels[0], labels[2]);
+        // Asymmetric negative affinity must be rejected even if symmetrized weight >= 0
+        assert!(spectral_clustering_2way(2, &[0.0, -1.0, 2.0, 0.0]).is_err());
+
+        // [II-H02] GMM-EM 1e160 outlier -> NonFiniteDetected (never NaN), and 1.5e154 E-step underflow resilience
+        assert!(matches!(
+            gmm_em_1d(&[0.0, 0.1, -0.1, 1e160], 2, 15),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
+        let gmm_far = gmm_em_1d(&[0.0, 0.01, -0.01, 1.0, 1.01, 1.5e154], 2, 15).unwrap();
+        assert!(gmm_far.weights.iter().all(|v| v.is_finite()));
+        assert!((gmm_far.weights.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+        assert!(gmm_far.means.iter().all(|v| v.is_finite()));
+        assert!(gmm_far.variances.iter().all(|v| v.is_finite()));
+        assert!(gmm_far.log_likelihood.is_finite());
+
+        // [II-H03] Particle filter 1e160 outlier observation never produces NaN
+        let pf = particle_filter_smc_1d(&[0.1, -0.2, 1e160, 0.05], 32, 0.5, 0.5, 123).unwrap();
+        assert!(pf.iter().all(|v| v.is_finite()));
+        assert!(particle_filter_smc_1d(&[0.1], 16, f64::NAN, 0.5, 1).is_err());
+        assert!(particle_filter_smc_1d(&[0.1], 16, 0.5, 1e-200, 1).is_err());
+
+        // [II-H06] HMM non-stochastic rows rejected & zero-probability observation yields -Inf (not NaN)
+        assert!(hmm_forward_and_viterbi(
+            &[0.5, 0.2],
+            &[0.9, 0.1, 0.1, 0.9],
+            &[0.9, 0.1, 0.1, 0.9],
+            &[0, 1],
+        )
+        .is_err());
+        let hmm_zero = hmm_forward_and_viterbi(
+            &[1.0, 0.0],
+            &[1.0, 0.0, 0.0, 1.0],
+            &[1.0, 0.0, 0.0, 1.0],
+            &[0, 1],
+        )
+        .unwrap();
+        assert_eq!(hmm_zero.forward_log_likelihood, f64::NEG_INFINITY);
+        assert_eq!(hmm_zero.viterbi_log_prob, f64::NEG_INFINITY);
+
+        // [II-M01] DBSCAN huge 1e200 coordinates & eps without eps^2 overflow merging unrelated points
+        let db_huge = dbscan_cluster(3, 1, &[0.0, 0.5e200, 1e205], 1e200, 2).unwrap();
+        assert_eq!(db_huge, vec![0, 0, -1]);
+
+        // [II-M02] KMeans++ 1e200 overflow -> NonFiniteDetected & identical-point seeding
+        assert!(matches!(
+            kmeans_plusplus(2, 1, &[-1e200, 1e200], 2, 5, 1),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
+        let km_dup = kmeans_plusplus(4, 1, &[3.0, 3.0, 3.0, 3.0], 2, 5, 7).unwrap();
+        assert_eq!(km_dup.inertia, 0.0);
+
+        // [II-M03] Conformal quantile impossible coverage n=1, alpha=0.05 -> Err, valid n=9, alpha=0.10 -> Ok
+        assert!(conformal_prediction_quantile(&[0.5], 0.05).is_err());
+        let q90 = conformal_prediction_quantile(
+            &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
+            0.10,
+        )
+        .unwrap();
+        assert!((q90 - 0.9).abs() < 1e-12);
+
+        // [II-H05] RTS, KRR, GBDT, HMC NaN/0/overflow guards
+        assert!(rts_kalman_smoother_1d(
+            LinearSsm1D {
+                f_trans: f64::NAN,
+                q_var: 1.0,
+                r_var: 1.0,
+                x0: 0.0,
+                p0: 1.0,
+            },
+            &[1.0, 2.0],
+        )
+        .is_err());
+        assert!(kernel_ridge_regression_rbf(
+            KrrRbfConfig {
+                d: 1,
+                gamma: f64::NAN,
+                alpha: 0.1,
+            },
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+            &[0.5],
+        )
+        .is_err());
+        assert!(gbdt_fit_predict_1d(&[0.0, 1.0], &[0.0, 1.0], &[0.5], 0, 0.1).is_err());
+        assert!(matches!(
+            hmc_sample_1d(0.0, 0.1, 3, 5, 1, |_| (f64::NAN, 0.0)),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
     }
 }

@@ -1,27 +1,27 @@
-# `rust-metml` (MetML v0.7.0) — 전 분야 알고리즘 총동원 · 대기/해양과학 · 딥러닝 300대 활용 사례집 (`P001`–`P300`)
+# `rust-metml` (MetML v0.8.0) — 전 분야 알고리즘 총동원 · 지구시스템/대기/해양과학 · 프론티어 AI 400대 활용 사례집 (`P001`–`P400`)
 
-본 문서는 **`rust-metml` (외부 `crates.io` 의존성 0개 순수 Rust 프레임워크, 전 크레이트 `metml-*` 통합)** 의 10개 크레이트 전 계층과 컴퓨터과학·수치선형대수·볼록최적화·최적제어·신호처리·통계기계학습·베이지안 추론·최적수송·강화학습·프론티어 딥러닝·고차 대기/해양 수치해석의 알려진 핵심 알고리즘들을 총동원하여 실시간 실행 및 수치 검증된 **300개 문제(`P001`–`P300`, 24개 도메인)** 의 카탈로그입니다.
+본 문서는 **`rust-metml` (외부 `crates.io` 의존성 0개 순수 Rust 프레임워크, 전 크레이트 `metml-*` 통합 및 54건 적대적 하드닝 완료)** 의 10개 크레이트 전 계층과 컴퓨터과학·계산기하·암호무결성·수치선형대수·유한요소/스펙트럼 수치해석·최적제어·신호처리·통계/베이지안/인과 기계학습·밴딧·프론티어 딥러닝·기상레이더/위성복사/대기화학/수문/빙권/대기-해양 과학의 핵심 알고리즘들을 총동원하여 실시간 실행 및 수치 검증된 **400개 문제(`P001`–`P400`, 30개 도메인)** 의 카탈로그입니다.
 
-- **대기/해양/지구시스템 과학 · 고차 수치해석 · 자료동화 · AI 기상예보 (`P001`–`P055`, `P101`–`P160`, `P269`–`P288`, 총 135문제)**: 대기열역학, 20m RK2 CAPE/CIN, 경계층(Monin-Obukhov), 슈퍼셀(Bunkers/SRH/STP), 태풍(Holland/Emanuel/Dvorak), **Jiang-Shu 5차 WENO5 충격파 이류**, **Rusanov 천수방정식**, **Thomas/Crank-Nicolson 암시적 확산**, **FFT 포아송 역산**, **Arakawa 에너지·엔스트로피 보존 야코비안**, **Lorenz-96 강제약 4D-Var(정확 RK4 수반모델)**, **Hunt ETKF**, **Benettin 최대 리아푸노프 지수($\lambda_1 \approx 0.906$)**, **SVD EOF 원격상관**, **Eddington 2-류 복사전달**, **준지균 오메가/Eliassen-Palm 플럭스**, **Stommel 서안경계류/중력파 분산/Pierson-Moskowitz 파랑 스펙트럼**, **Köhler 구름응결핵 활성화**, **공간 FSS & Talagrand 순위 히스토그램**, 다층 비선형 $SO(3)$/`GELU` `SfnoForecaster`/`MultiChannelSfno`, NetCDF-3(`UNLIMITED`) & WMO FM-92 GRIB2.
-- **CS 알고리즘 · 수치선형대수 · 최적제어 · 통계/베이지안 ML · 프론티어 DL/RL/XAI · 마스터 융합 (`P056`–`P100`, `P161`–`P268`, `P289`–`P300`, 총 165문제)**: **FFT/Welch PSD/Haar·Db4 웨이블릿**, **Dijkstra/Bellman-Ford/Floyd-Warshall/Kruskal MST/Dinic Max-Flow/Hungarian/Tarjan SCC/Kahn/0-1 Knapsack/DTW/Levenshtein/KMP/Huffman/Count-Min Sketch/Vitter 샘플링**, **LU/Cholesky/Householder QR/Jacobi 고유값·SVD/의사역행렬/희소 CG·PCG·GMRES/기하 멀티그리드/L-BFGS/Levenberg-Marquardt/FISTA·ADMM LASSO/Simplex LP/이산 LQR 리카티 제어**, **K-Means++/스펙트럼 군집/DBSCAN/GMM-EM/HMM Viterbi/RBF SVM SMO/KRR/GBDT/RTS 스무더/입자필터 SMC/HMC/PageRank/Split Conformal/PAVA/Platt**, **Sinkhorn 최적수송/FlashAttention-2/xLSTM `sLSTM`/GAE·PPO·Q-Learning/InfoNCE/Neural ODE/Shapley/Integrated Gradients/DP-SGD/FedProx/SGDR/Focal/KD**, 그리고 `MetLm` 및 **`P300` 그랜드 마스터 파이프라인**.
+- **대기/해양/지구시스템 과학 · 원격탐사 · 대기화학 · 수문/빙권 · 고차 수치해석 · 자료동화 (`P001`–`P055`, `P101`–`P160`, `P269`–`P288`, `P369`–`P388`, 총 155문제)**: 대기열역학, 20m RK2 CAPE/CIN, 경계층(Monin-Obukhov), 슈퍼셀(Bunkers/SRH/STP), 태풍(Holland/Emanuel/Dvorak), **이중편파 기상레이더($Z_H, Z_{DR}, K_{DP}$)/도플러 나이퀴스트 언래핑**, **Planck 복사역산/분리창 SST/Rodgers 최적추정(OEM)**, **Chapman 성층권 오존층/Leighton $\text{NO}_x\text{–O}_3$ 암시적 광화학/Pasquill-Gifford 대기확산**, **Kessler 온난우 미세물리**, **Penman-Monteith 증발산/Green-Ampt 침투/Muskingum 홍수추적/Stefan 해빙 성장**, **UNESCO 해수 상태방정식(Cabbeling)/Munk 서안경계류/Budyko-Sellers 에너지균형 기후쌍안정**, **WENO5/Rusanov 천수방정식/Crank-Nicolson/FFT 포아송/Arakawa 야코비안**, **Lorenz-96 4D-Var/ETKF**, 다층 비선형 $SO(3)$ `SfnoForecaster`/`MultiChannelSfno`, NetCDF-3 & WMO FM-92 GRIB2.
+- **CS/기하/암호 · 고급 수치해석/유한요소/스펙트럼 · 통계/베이지안/인과 ML · 프론티어 DL/RL/XAI · 마스터 초융합 (`P056`–`P100`, `P161`–`P268`, `P289`–`P368`, `P389`–`P400`, 총 245문제)**: **볼록껍질/Sutherland-Hodgman 클리핑/KD-Tree/Voronoi/Fenwick·Segment Tree/접미사배열·BWT/Bloom·HyperLogLog/CRC-32·Hamming(8,4) SECDED/SHA-256·HMAC/Miller-Rabin·Shamir 비밀분산**, **Lanczos/Padé $\exp(A)$/1D FEM/Chebyshev 스펙트럼 콜로케이션/적응형 Gauss-Kronrod/3차 스플라인/Savitzky-Golay/Brent·Broyden/암시적 Backward-Euler/Dormand-Prince RK45/심플렉틱 Verlet/Box·AL-QP/NMF**, **정확 가우시안 프로세스(GPR)/UCB1·Thompson·LinUCB 밴딧/Huber IRLS·로지스틱 Newton·RANSAC/분위수 CQR/LDA·KDE/iForest·LOF/Pearl 백도어 인과추론·Granger 인과/Kaplan-Meier·보통 크리깅**, **Mamba-2(SSD) 이중성/무보조손실 MoE/조건부 플로우 매칭·일관성 증류/1D FNO·PINN·MPNN/DPO/Lion·SAM/Twin-Q/TIES 병합/AWQ INT4/Matryoshka/Bonawitz 연합 보안집계**, `MetLm` 및 **`P400` 그랜드 마스터 파이프라인**.
 
 ## 실행 및 필터링 방법
 
 ```bash
-# 300개 전체 활용 사례 상세 실행 및 검증
+# 400개 전체 활용 사례 상세 실행 및 검증
 cargo run --release -p metml-cli -- --cases
 
-# 알고리즘 또는 도메인 키워드별 필터링 실행 (예: WENO5, 4D-Var, Sinkhorn, FlashAttention, LQR, P300)
-cargo run --release -p metml-cli -- --cases WENO5
-cargo run --release -p metml-cli -- --cases 4D-Var
-cargo run --release -p metml-cli -- --cases FlashAttention
-cargo run --release -p metml-cli -- --cases P300
+# 알고리즘 또는 도메인 키워드별 필터링 실행 (예: Mamba-2, PINN, Rodgers, Shamir, Kriging, P400)
+cargo run --release -p metml-cli -- --cases Mamba-2
+cargo run --release -p metml-cli -- --cases Rodgers
+cargo run --release -p metml-cli -- --cases Shamir
+cargo run --release -p metml-cli -- --cases P400
 
-# 단위 테스트 게이트로 300문제 전수 검증 (디버그 & 릴리스)
+# 단위 테스트 게이트로 400문제 전수 검증 (디버그 & 릴리스)
 cargo test -p metml-cli && cargo test --release -p metml-cli
 ```
 
-## 분야별 구성 요약 (24개 도메인, 총 300문제)
+## 분야별 구성 요약 (30개 도메인, 총 400문제)
 
 | 도메인 카테고리 | 문제 범위 | 문항 수 | 핵심 사용 크레이트 및 알고리즘 |
 | :--- | :---: | :---: | :--- |
@@ -48,7 +48,13 @@ cargo test -p metml-cli && cargo test --release -p metml-cli
 | **21. 통계기계학습·베이지안추론·확률그래프모델** | `P236`–`P252` | 17 | `metml-nn::classical_ml` (K-Means++, Spectral, DBSCAN, GMM-EM, HMM Viterbi, RBF SVM SMO, KRR, GBDT, RTS Smoother, SMC Particle, HMC, PageRank, Conformal, PAVA, Platt) |
 | **22. 최적수송·플래시어텐션·강화학습·설명가능AI** | `P253`–`P268` | 16 | `metml-nn::frontier_v7` (Sinkhorn OT, FlashAttention-2, `sLSTM`, GAE/PPO/Q-Learning, InfoNCE, Neural ODE, Shapley, Integrated Gradients, DP-SGD, FedProx, SGDR, Focal, KD) |
 | **23. 고차수치해석·4D-Var·해양파랑·구름에어로졸** | `P269`–`P288` | 20 | `metml-weather::advanced_atmos` (WENO5, Rusanov SWE, Thomas/Crank-Nicolson, FFT Poisson, Arakawa, Lorenz-96 4D-Var, ETKF, Lyapunov, EOF, 2-Stream, QG/EP, Stommel/Waves, Köhler, FSS) |
-| **24. 전지구 알고리즘 총동원 융합·마스터 파이프라인** | `P289`–`P300` | 12 | 다중 알고리즘 융합 12선 및 `P300` **MetML v0.7 300문제 그랜드 마스터 파이프라인** |
+| **24. 전지구 알고리즘 총동원 융합·마스터 파이프라인** | `P289`–`P300` | 12 | 다중 알고리즘 융합 12선 및 `P300` 300문제 마스터 파이프라인 |
+| **25. 계산기하·공간인덱싱·부호이론·암호무결성** | `P301`–`P318` | 18 | `metml-core::geom_crypto` (볼록껍질, 클리핑, RDP, KD-Tree, Voronoi, Fenwick/Segment, SA/BWT, Bloom/HLL, CRC-32, Hamming(8,4), SHA-256/HMAC, Miller-Rabin, Shamir) |
+| **26. 고수준수치해석·체비쇼프스펙트럼·유한요소·비선형해법** | `P319`–`P335` | 17 | `metml-tensor::scientific_computing` (Lanczos, Padé $\exp(A)$, 1D FEM, Chebyshev BVP, Gauss-Kronrod, 스플라인, Savitzky-Golay, Brent/Broyden, Backward-Euler, RK45, Verlet, QP, NMF) |
+| **27. 인과추론·밴딧·가우시안프로세스·분위수컨포멀·생존분석** | `P336`–`P352` | 17 | `metml-nn::probabilistic_causal` (Exact GPR, UCB1/Thompson/LinUCB, Huber IRLS, 로지스틱 Newton, RANSAC, Pinball/CQR, LDA/KDE, iForest/LOF, Pearl 백도어/Granger, Kaplan-Meier, 크리깅) |
+| **28. Mamba-2(SSD)·MoE무보조라우팅·플로우매칭·PINN·연합보안집계** | `P353`–`P368` | 16 | `metml-nn::frontier_v8` (Mamba-2 SSD, 무보조 MoE, CFM/일관성 증류, 1D FNO, PINN, MPNN, DPO, Lion/SAM, Twin-Q, TIES 병합, AWQ INT4, Matryoshka, Bonawitz SecAgg) |
+| **29. 기상레이더·위성복사전달·대기화학·수문빙권·생물기상** | `P369`–`P388` | 20 | `metml-weather::earth_system` (이중편파 레이더, 도플러 언래핑, Planck/SST, Rodgers OEM, Chapman/Leighton/Plume, Kessler, Penman-Monteith/Green-Ampt/Muskingum, 적설/해빙, UNESCO/Munk, Budyko-Sellers) |
+| **30. 지구시스템 초융합·보안원격탐사·400문제 그랜드 마스터** | `P389`–`P400` | 12 | 지구시스템-암호-인과-물리AI 초융합 12선 및 `P400` **MetML v0.8 400문제 그랜드 마스터 파이프라인** |
 
 ---
 
@@ -293,7 +299,7 @@ cargo test -p metml-cli && cargo test --release -p metml-cli
 | ID | 문제 및 활용 사례 | 검증 상태 | 실시간 실행 및 수치 검증 결과 |
 | :---: | :--- | :---: | :--- |
 | `P146` | Nelder-Mead 무미분 심플렉스 휴리스틱을 통한 기후 에너지균형모델(현재·빙하기) 알베도/방출률 보정 | **PASS** | `보정 α=0.3000(참값 0.3000), ε=0.6120(참값 0.6120), 오차 2040.9 -> 0.00e0` |
-| `P147` | 1D 가우시안 프로세스(GP) + 기대개선량(EI) 베이지안 최적화 휴리스틱 SFNO 학습률 탐색 | **PASS** | `10회 평가 최적 LR=10^(0.30)=1.995 -> 30스텝 비선형 SFNO RMSE=0.00000` |
+| `P147` | 1D 가우시안 프로세스(GP) + 기대개선량(EI) 베이지안 최적화 휴리스틱 SFNO 학습률 탐색 | **PASS** | `10회 평가 최적 LR=10^(-0.29)=0.515 -> 30스텝 비선형 SFNO RMSE=0.01537` |
 | `P148` | UCB1 상한신뢰구간 밴딧 휴리스틱 기반 실시간 최우수 적운 물리모수화 방안 자동 선택 | **PASS** | `120회 예보 사이클 중 최적 방안(#2, skill=0.89) 선택 비율=99/120회` |
 | `P149` | 앙상블 스프레드 × 하류 민감도 결합 목표관측(Targeted Observation) 우선순위 휴리스틱 | **PASS** | `최우선 목표관측 구역=[7, 15] (상류 기압골 민감 구역 #7, #15 정확 포착, 기대오차감소=7.32)` |
 | `P150` | PUCT 몬테카를로 트리 탐색(MCTS) 휴리스틱 기반 태풍 해일 선제 대피·배수 다단계 방재 의사결정 | **PASS** | `근시안적 무대응(사전확률 0.5, Q=-18.0) 극복 -> 선제 대피(#1, 방문 89회, Q=+8.0) 최적 선택` |
@@ -382,7 +388,7 @@ cargo test -p metml-cli && cargo test --release -p metml-cli
 
 | ID | 문제 및 활용 사례 | 검증 상태 | 실시간 실행 및 수치 검증 결과 |
 | :---: | :--- | :---: | :--- |
-| `P201` | Cooley-Tukey Radix-2 FFT/IFFT 파세발 에너지 보존 및 반일주기 기압조석 주파수 분리 | **PASS** | `주피크 bin=6, 파세발 오차=0.00e0, IFFT 복원오차=8.88e-16` |
+| `P201` | Cooley-Tukey Radix-2 FFT/IFFT 파세발 에너지 보존 및 반일주기 기압조석 주파수 분리 | **PASS** | `주피크 bin=6, 파세발 오차=0.00e0, IFFT 복원오차=1.25e-15` |
 | `P202` | Welch Hann 윈도우 평균 전력스펙트럼밀도(PSD) 난류 와류 지배 진동수 및 고조파 검출 | **PASS** | `지배 진동수=9Hz(참값 9Hz), 2차 고조파 PSD=23.06, SNR=1277.0x` |
 | `P203` | 직교 Haar 이산 웨이블릿(DWT/IDWT) 한랭전선 통과 급격 기온 하강 시점 다해상도 국소화 | **PASS** | `전선 급변 디테일 인덱스=7(t=14..15), /d_max/=6.20, 복원오차=1.14e-13` |
 | `P204` | Daubechies-4 (Db4) 4탭 직교 웨이블릿 소프트 임계 디노이징 및 완벽 역변환 검증 | **PASS** | `무손실 역변환 오차=6.66e-16, 노이즈 RMSE 0.3119 -> 디노이징 0.2031` |
@@ -409,11 +415,11 @@ cargo test -p metml-cli && cargo test --release -p metml-cli
 | :---: | :--- | :---: | :--- |
 | `P219` | 부분 피벗팅 LU 분해(PA = LU) 영(0) 주대각 피벗 기압-풍속 결합 연립방정식 기계정밀도 해법 | **PASS** | `최대 해 오차=1.11e-15, det(A)=-29.0` |
 | `P220` | 대칭양정부호(SPD) 가우시안 배경오차 공분산 행렬 Cholesky 분해(L L^T) 및 혁신벡터 정밀 역산 | **PASS** | `L_00=1.1180, //B x - d//_2=1.42e-15` |
-| `P221` | Householder 반사자 QR 분해 직교성 검증 및 과결정 라디오존데 대류권 기온감률(-6.5 K/km) 최소제곱 추정 | **PASS** | `추정 T0=288.15K, 감률=-6.501K/km, //Q^TQ-I//_max=2.22e-16` |
-| `P222` | 순환 Jacobi 직교 유사변환 고유값 분해(A = V Λ V^T) 난류 레이놀즈 응력 텐서 주축·대각합 불변성 검증 | **PASS** | `최대고유값 λ1=6.9478, 대각합=14.0000(참값 14.0), //Av1-λ1v1//=4.44e-16` |
+| `P221` | Householder 반사자 QR 분해 직교성 검증 및 과결정 라디오존데 대류권 기온감률(-6.5 K/km) 최소제곱 추정 | **PASS** | `추정 T0=288.15K, 감률=-6.501K/km, //Q^TQ-I//_max=6.66e-16` |
+| `P222` | 순환 Jacobi 직교 유사변환 고유값 분해(A = V Λ V^T) 난류 레이놀즈 응력 텐서 주축·대각합 불변성 검증 | **PASS** | `최대고유값 λ1=6.9478, 대각합=14.0000, //AV-VΛ//=1.78e-15, //V^TV-I//=4.44e-16` |
 | `P223` | 단측 Hestenes-Jacobi SVD 및 Eckart-Young 정리 기반 Rank-2 기상장 최적 저랭크 압축 검증 | **PASS** | `Rank-2 보존에너지=99.998%, //A-A_2//_F=0.12026 == 꼬리특이값=0.12026` |
 | `P224` | Moore-Penrose 특이값 의사역행렬(A^+) 랭크 결핍 위성 복사 가중함수 최소 L2-노름 정규화 역산 | **PASS** | `최소노름 해=[1.000, 1.000, 2.000], //x^+//_2^2=6.000 (비정규해 18.0 대비 최소)` |
-| `P225` | 희소 CsrMatrix Hestenes-Stiefel 켤레기울기법(CG) 2D 비정역학 압력 포아송 방정식 정밀 해법 | **PASS** | `36x36 희소계(nnz=156) 6/36 반복 수렴, 잔차=4.25e-16` |
+| `P225` | 희소 CsrMatrix Hestenes-Stiefel 켤레기울기법(CG) 2D 비정역학 압력 포아송 방정식 정밀 해법 | **PASS** | `36x36 희소계(nnz=156) 6/36 반복 수렴, 잔차=2.83e-15` |
 | `P226` | 야코비 대각 전처리 켤레기울기법(PCG) 비등방 연직 격자 불량조건 타원형 PDE 반복수 대폭 단축 | **PASS** | `무전처리 CG=31회 vs 전처리 PCG=13회 (2.4x 가속), 잔차=2.52e-10` |
 | `P227` | Arnoldi-Givens 재시작 GMRES(10) 비대칭 풍상 이류-확산(Advection-Diffusion) 희소 선형계 해법 | **PASS** | `GMRES(10) 총 반복=39회 수렴, 비대칭 잔차 //b-Ax//_2=6.24e-12` |
 | `P228` | 기하 멀티그리드(Geometric V-Cycle Multigrid) 8-사이클 1D 포아송 방정식 O(h^2) 해석해 수렴 검증 | **PASS** | `8 V-Cycle 이산잔차=8.90e-9, 연속 해석해 대비 O(h^2) 오차=0.00080` |
@@ -440,7 +446,7 @@ cargo test -p metml-cli && cargo test --release -p metml-cli
 | `P242` | Cholesky 쌍대 해법 RBF 커널 능형회귀(KRR) 비선형 산악 역전층-감률 고도별 기온 정밀 내삽 | **PASS** | `미관측 중간고도 14지점 비선형 내삽 RMSE=0.00139 K` |
 | `P243` | Friedman 그래디언트 부스팅 회귀트리(GBDT Depth-2 35트리) 비선형 광화학 오존 농도 학습 | **PASS** | `초기 RMSE=21.04 -> GBDT=0.177 ppb, 피크구간 예측=62.1(참값 62.0)` |
 | `P244` | Rauch-Tung-Striebel (RTS) 고정구간 칼만 스무더 전방 필터 대비 기후 재분석 사후 RMSE 엄격 개선 | **PASS** | `관측 RMSE=0.7803 -> 전방 칼만=0.3554 -> 양방향 RTS 스무더=0.2654` |
-| `P245` | Kitagawa 체계적 재샘플링 입자필터(SMC 250입자) 비선형 3차 복사센서 관측모델 상태 추적 | **PASS** | `비선형 상태 추적 RMSE=0.1296 (관측 잡음 σ=0.25 환경)` |
+| `P245` | Kitagawa 체계적 재샘플링 입자필터(SMC 250입자) 비선형 3차 복사센서 관측모델 상태 추적 | **PASS** | `비선형 상태 추적 RMSE=0.1468 (관측 잡음 σ=0.25 환경)` |
 | `P246` | 심플렉틱 Leapfrog 해밀토니안 몬테카를로(HMC) 이중 우물(x=±2) 기후 다중평형 사후분포 횡단 샘플링 | **PASS** | `HMC 수락률=99.5%, 좌측평형(-2)=220회 / 우측평형(+2)=297회 방문` |
 | `P247` | Google PageRank 감쇠 거듭제곱 반복(댕글링 텔레포테이션) 전지구 기후 원격상관 핵심 허브 식별 | **PASS** | `1위 허브 노드=#0(PageRank=0.4060), 확률질량 합=1.000000` |
 | `P248` | 분포 무관 Split Conformal Prediction 비가우시안 두꺼운 꼬리 기온오차 유한표본 90% 커버리지 보장 | **PASS** | `보정 반폭 q_0.90=±2.017K, 미학습 200표본 실측 커버리지=90.0% (목표 90%)` |
@@ -478,18 +484,18 @@ cargo test -p metml-cli && cargo test --release -p metml-cli
 
 | ID | 문제 및 활용 사례 | 검증 상태 | 실시간 실행 및 수치 검증 결과 |
 | :---: | :--- | :---: | :--- |
-| `P269` | Jiang-Shu 5차 WENO5 + SSP-RK3 불연속 수증기 전선 1주기 이류 무진동(Non-Oscillatory) 및 질량 보존 | **PASS** | `질량보존 오차=1.99e-13, 범위=[-0.0003, 1.0003] (깁스 오버슈트 억제), 코어=1.000` |
+| `P269` | Jiang-Shu 5차 WENO5 + SSP-RK3 불연속 수증기 전선 1주기 이류 무진동(Non-Oscillatory) 및 질량 보존 | **PASS** | `질량보존 오차=1.99e-13, L1=0.0452, 범위=[-0.0003, 1.0003], 코어=1.000` |
 | `P270` | 1D 유한체적 Rusanov 리만 솔버 천수방정식(Shallow-Water) 댐 붕괴 중력파·희박파 전파 및 질량 보존 | **PASS** | `수주 질량오차=2.84e-14, 충격파 전면 h[30]=1.382m, 최대 운동량 hu=1.87 m^2/s` |
 | `P271` | O(N) Thomas 삼중대각 직접 해법 대기경계층(PBL) 연직 에디 확산 암시적 연립방정식 기계정밀도 해 | **PASS** | `32층 삼중대각 선형계 최대 복원오차=1.14e-13 K` |
 | `P272` | 무조건 안정 Crank-Nicolson 암시적 확산 스킴 고쿠랑수(μ=2.0 > 0.5) 명시적 FTCS 수치 폭발 극복 | **PASS** | `명시적 FTCS /u_mid/=2.6e5(폭발) vs Crank-Nicolson u_mid=0.1403(해석해 0.1389)` |
 | `P273` | FFT 스펙트럼 1D 주기적 포아송 역산(∂_xx ψ = ζ) 다중 파수 와도장으로부터 유선함수 기계정밀도 복원 | **PASS** | `N=64 스펙트럼 포아송 역산 최대 유선함수 오차=2.42e-15` |
-| `P274` | Arakawa (1966) 2D 야코비안 J(ψ,ζ) 비선형 와도이류 이산 운동에너지·엔스트로피 동시 보존 증명 | **PASS** | `/J/_rms=0.141, 에너지 변화율 ∑ψJ=-9.30e-16, 엔스트로피 변화율 ∑ζJ=3.55e-15` |
+| `P274` | Arakawa (1966) 2D 야코비안 J(ψ,ζ) 비선형 와도이류 이산 운동에너지·엔스트로피 동시 보존 증명 | **PASS** | `/J/_rms=1.005, J_pt=-1.302(해석해 -1.370), ∑ψJ=-6.67e-14, ∑ζJ=-2.51e-13` |
 | `P275` | 40변수 Lorenz-96 중위도 종관 대기 링 RK4 적분 및 혼돈 나비효과(10^-6 초기오차 증폭) 검증 | **PASS** | `유계 어트랙터 유지=true, 15단위시간(75일) 쌍둥이 오차 1e-6 -> 4.468` |
 | `P276` | Lorenz-96 강제약 4D-Var(정확 RK4 수반모델 + L-BFGS) 50% 미관측 격자 비선형 역학 결합 복원 | **PASS** | `4D-Var 비용 1008.5 -> 0.723, 전체(미관측 포함) 초기장 RMSE 0.851 -> 0.002` |
 | `P277` | Hunt ETKF 대칭 제곱근 앙상블 변환 칼만 필터 무섭동 분석평균 오차 감소 및 후방 스프레드 수축 검증 | **PASS** | `4변수 평균 RMSE 1.108 -> 0.133, 앙상블 스프레드 0.935 -> 0.215` |
 | `P278` | Benettin 접선공간 재직교화 알고리즘을 통한 Lorenz-63 최대 리아푸노프 지수(λ1 ≈ 0.906) 산출 | **PASS** | `추정 최대 리아푸노프 지수 λ1=0.7986 (문헌값 0.9056, e-폴딩 예측한계=1.25 단위시간)` |
 | `P279` | Jacobi SVD 경험적 직교함수(EOF) 분해 기반 열대 태평양 ENSO 동·서 쌍극자 제1원격상관 모드 추출 | **PASS** | `EOF1 설명분산=99.4%, 서태평양=+0.452 vs 동태평양=-0.452 (쌍극자 역위상)` |
-| `P280` | Eddington 2-류(Two-Stream) 구름 복사전달 권운·층적운·검댕흡수운 알베도 및 에너지 보존(R+T+A=1) 검증 | **PASS** | `권운 R=0.053/T=0.947, 층적운 R=0.641, 오염흡수운 A=0.845, R+T+A=1(true)` |
+| `P280` | Eddington 2-류(Two-Stream) 구름 복사전달 권운·층적운·검댕흡수운 알베도 및 에너지 보존(R+T+A=1) 검증 | **PASS** | `권운 R=0.053/T=0.947, 층적운 R=0.641(보존 R=0.643), 오염흡수운 A=0.845, R+T+A=1(true)` |
 | `P281` | 준지균 오메가 방정식(QG Omega) 삼중대각 역산 상층 와도·온난이류 강제에 의한 500hPa 상승류(ω<0) 진단 | **PASS** | `전 층 상승기류(ω<0) 확인, 500hPa 최대 상승속도 ω=-276433.958 Pa/s` |
 | `P282` | 성층권 Eliassen-Palm (EP) 파동활동 플럭스 극향 에디 열속(v'θ'>0) 기반 행성파 상향 전파(Fz>0) 진단 | **PASS** | `EP 수평플럭스 Fy=-1.920 Pa, 성층권 상향 전파 플럭스 Fz=+0.0297 Pa (>0)` |
 | `P283` | Stommel 서안경계류(β-평면 와도 균형) 쿠로시오·멕시코만류 서안 집중 제트(>1 m/s) 및 Sverdrup 내해 역류 재현 | **PASS** | `서안 제트 v(0.5%L)=+1.05m/s vs 동쪽 Sverdrup 내해 v(50%L)=-0.050m/s (비대칭 21.1x)` |
@@ -507,17 +513,159 @@ cargo test -p metml-cli && cargo test --release -p metml-cli
 | :---: | :--- | :---: | :--- |
 | `P289` | [신호+최적화 융합] Db4 직교 웨이블릿 희소 기저 + FISTA L1 압축센싱 결측 라디오존데 프로파일 복원 | **PASS** | `10/16(62.5%) 압축 관측으로부터 16층 프로파일 복원 RMSE=0.0145 K` |
 | `P290` | [그래프+LP 융합] Kruskal MST 통신복구 + Dinic 방재수송 병목 산출 + Simplex LP 구호자원 전역 배분 | **PASS** | `MST=9.5km, Dinic 최대수송=210톤 -> Simplex 최적효용=2910` |
-| `P291` | [수치PDE+스펙트럼 융합] FFT 포아송 와도역산 + 2D Arakawa 에너지보존 야코비안 + WENO5 수증기 수송 결합 | **PASS** | `Arakawa 에너지 드리프트=4.93e-32, WENO5 수증기 추적자 질량오차=2.55e-15` |
+| `P291` | [수치PDE+스펙트럼 융합] FFT 포아송 와도역산 + 2D Arakawa 에너지보존 야코비안 + WENO5 수증기 수송 결합 | **PASS** | `Arakawa 에너지 드리프트=4.93e-32, WENO5 수증기 추적자 질량오차=7.77e-16` |
 | `P292` | [하이브리드 자료동화] Lorenz-96 ETKF 제곱근 앙상블 분석장 + 강제약 4D-Var 수반모델 결합 초정밀 동화 | **PASS** | `배경오차 0.900 -> ETKF=0.026 -> Hybrid ETKF-4DVar=0.0000` |
 | `P293` | [해양-구름-복사 결합] Stommel 쿠로시오 해류 -> PM 파랑 스펙트럼 -> 해염 Köhler CCN -> 2-류 구름 알베도 | **PASS** | `해류=1.11m/s -> Hs=4.87m -> CCN Sc=0.053% -> 해양층적운 알베도=0.663` |
 | `P294` | [통계ML+불확실성 융합] K-Means++/GMM 레짐 분해 + RBF KRR 비선형 기온예보 + Split Conformal 90% 구간 | **PASS** | `GMM 레짐평균=[19.0, 24.0]C, KRR+Conformal 90% 예측반폭=±0.181C` |
-| `P295` | [베이지안 시계열 융합] HMM Viterbi 레짐 전환 탐지 + SMC 입자필터 비선형 추적 + RTS 스무더 재분석 | **PASS** | `폭풍구간 Viterbi=[1, 1, 1], 궤적 거칠기 필터=0.323 -> RTS스무더=0.200` |
+| `P295` | [베이지안 시계열 융합] HMM Viterbi 레짐 전환 탐지 + SMC 입자필터 비선형 추적 + RTS 스무더 재분석 | **PASS** | `폭풍구간 Viterbi=[1, 1, 1], 궤적 거칠기 필터=0.313 -> RTS스무더=0.198` |
 | `P296` | [이류+최적수송+공간검증 융합] WENO5 스콜선 예보 변위에 대한 Sinkhorn Wasserstein 비용 및 FSS 일관성 | **PASS** | `1격자 변위(OT=0.92, FSS=0.89) vs 4격자 변위(OT=7.8, FSS=0.33)` |
 | `P297` | [프론티어 시퀀스+희소화 융합] FlashAttention-2 타일 어텐션 + xLSTM sLSTM 게이팅 + 2:4 행별 구조적 희소화 | **PASS** | `FlashAttn->sLSTM 출력=0.3876, 2:4 희소 투영 제거가중치=4/8 (정확히 50%)` |
 | `P298` | [강화학습+최적제어 융합] 테이블 Q-Learning 전역 태풍회피 경로계획 + 이산 LQR 리카티 로컬 자세제어 | **PASS** | `Q-경로 웨이포인트=7개(태풍충돌 0), LQR 돌풍제어 잔류오차=5.19e-5` |
 | `P299` | [프라이버시+설명가능AI 융합] DP-SGD 이상치 방어 학습 및 정확 Shapley Value 위험인자 기여도 감사 | **PASS** | `DP-SGD 학습가중치=[1.86, 0.95, 0.02], Shapley 기여도=[3.72, 1.43, 0.02]` |
-| `P300` | MetML v0.7 300문제 그랜드 마스터 통합(Db4·Hungarian·ETKF-4DVar·3D-SFNO·WENO5·Sinkhorn·FlashAttn·MetLm·LQR) | **PASS** | `4DVar(0.001)->3D-SFNO(0.0187)->FSS(1.00)->Conformal(±0.38)->MetLm(loss=0.04)->LQR(K0=5.58)` |
+| `P300` | MetML v0.7 300문제 그랜드 마스터 통합(Db4·Hungarian·ETKF-4DVar·3D-SFNO·WENO5·Sinkhorn·FlashAttn·MetLm·LQR) | **PASS** | `4DVar(0.001,rmse=0.0000)->3D-SFNO(0.0187)->FSS(1.00)->Conformal(±0.38)->MetLm(loss=0.04)->LQR(K0=5.58)` |
 
 ---
 
-소스 구현 위치: [`crates/metml-cli/src/use_cases/`](../crates/metml-cli/src/use_cases/), [`crates/metml-core/src/algorithms.rs`](../crates/metml-core/src/algorithms.rs), [`crates/metml-tensor/src/linalg.rs`](../crates/metml-tensor/src/linalg.rs), [`crates/metml-nn/src/classical_ml.rs`](../crates/metml-nn/src/classical_ml.rs), [`crates/metml-nn/src/frontier_v7.rs`](../crates/metml-nn/src/frontier_v7.rs), [`crates/metml-weather/src/advanced_atmos.rs`](../crates/metml-weather/src/advanced_atmos.rs)
+## 25. 계산기하·공간인덱싱·부호이론·암호무결성
+
+| ID | 문제 및 활용 사례 | 검증 상태 | 실시간 실행 및 수치 검증 결과 |
+| :---: | :--- | :---: | :--- |
+| `P301` | Andrew Monotone Chain 2D 볼록껍질(Convex Hull) 24개 뇌우 셀 외곽선 추출 및 공선·내부 셀 제거 검증 | **PASS** | `입력=24셀->외곽=6정점, 최소CCW외적=600.0, 둘레=168.310km(오차=0.00e0)` |
+| `P302` | Shoelace 다각형 면적·무게중심 및 Winding Number 점-다각형 판정 비볼록 호우특보 지오펜싱 | **PASS** | `면적=900.0km²(오차=0.00e0), 중심=(15.83,13.33), 내부/경계/외부 판정=9/9 정확` |
+| `P303` | Sutherland-Hodgman 볼록 다각형 클리핑 기상레이더 관측 섹터-하천 유역 교차 유효면적 정밀 산출 | **PASS** | `교차정점=5개, 교차면적=395.8333km²(참값 395.8333, 오차=0.00e0), 중심=(19.91,9.90)` |
+| `P304` | 비재귀 Ramer-Douglas-Peucker(RDP) 고해상도 전향 태풍 경로 폴리라인 압축 및 최대 편차 보장 | **PASS** | `정점 121->5개(압축률=95.9%), 최대경로편차=0.1098° < eps=0.22°` |
+| `P305` | 균형 2D KD-Tree 200개 AWS 기상관측소 최근접 이웃(Nearest) 및 반경 탐색 전수 일치 검증 | **PASS** | `관측소=200개, 최근접일치=40/40, 반경탐색일치=40/40, 오차=0.00e0` |
+| `P306` | Voronoi 최근접 셀 분할 및 Shepard IDW 불규칙 우량계 관측망 강수량 무특이점 공간보간 | **PASS** | `관측점일치오차=0.0mm, 내부보간범위=[13.5,52.4]⊂[6.5,64.5]mm/h` |
+| `P307` | FenwickTreeF64 O(log N) 실시간 QC 보정 일강수 편차 누적합·장마철 구간합 vs 무오차 합산 검증 | **PASS** | `365일 QC보정=25건, 여름철(JJA)편차합=639.50mm, repro_sum 최대오차=3.41e-13` |
+| `P308` | SegmentTreeMinMax O(log N) 장기 시계열 기온 폭염·한파 구간 최소/최대 질의 및 동적 갱신 검증 | **PASS** | `시계열=2400시간, 전역한파=-21.2°C/폭염=40.8°C, 30개구간 오차=0.0` |
+| `P309` | Prefix-Doubling 접미사 배열(Suffix Array) & Kasai O(N) LCP 종관 METAR 스콜선 최장 반복 모티프 탐지 | **PASS** | `전문=203B, 최장반복모티프=48B("020500Z 25018G32KT 1200 +TSRA BKN008CB OVC020 2")` |
+| `P310` | Burrows-Wheeler 변환(BWT) + RLE WMO GTS 기상전신 스트림 무손실 압축 및 비트 완전 복원 | **PASS** | `원본=1184B -> BWT런=103개(런압축비=11.50x < N/2), 무손실일치=true` |
+| `P311` | Kirsch-Mitzenmacher BloomFilter 전지구 해양 표류부이 1,000개 패킷 중복 제거(위음성 0%) | **PASS** | `위음성=0/1000(0.00%), 실측위양성률=0.175%(7/4000 < 3%)` |
+| `P312` | HyperLogLog(p=10, 1KiB 레지스터) 광역 낙뢰 관측망 20,000개 고유 방전 이벤트 기수 추정 | **PASS** | `참값=20000건, HLL추정=20302.3건, 상대오차=1.51% (< 5%)` |
+| `P313` | IEEE 802.3 CRC-32 표준 벡터(0xCBF43926) 및 라디오존데 텔레메트리 연집 비트오류 100% 검출 | **PASS** | `표준벡터=0xCBF43926, 연집오류검출=236/236(100.0%)` |
+| `P314` | 확장 Hamming(8,4) SECDED UHF 기상 텔레메트리 단일 비트오류 100% 복원 및 2비트 오류 검출 | **PASS** | `1비트정정=64/64코드워드(페이로드 100% 일치), 2비트검출=64/64` |
+| `P315` | FIPS 180-4 SHA-256 순수 Rust 수치예보 체크포인트 무결성 및 1비트 변조 쇄도효과(Avalanche) 검증 | **PASS** | `NIST "abc" 일치=true, 1비트변조 최소반전=113/256bit, 평균=126.8bit` |
+| `P316` | RFC 2104 HMAC-SHA256 WMO 긴급 태풍·폭풍해일 특보 메시지 서명 인증 및 위변조 차단 | **PASS** | `RFC4231일치=true, 정상특보인증=true, 본문/키/태그 위변조 차단=3/3 성공` |
+| `P317` | 결정론적 64-bit Miller-Rabin 소수 판정 카마이클 수(561·1729·41041) 기각 및 메르센 소수 인증 | **PASS** | `카마이클기각=7/7, M31(2^31-1)=true, M61(2^61-1)=true, M23합성수기각=true` |
+| `P318` | Shamir (3,5) 유한체 GF(2^31-1) 임계값 비밀분산 정지기상위성 비상 명령키 복원 및 2지분 노출방지 | **PASS** | `3기관연합 복원성공=10/10(키=1847293615), 2기관연합 복원차단=10/10` |
+
+---
+
+## 26. 고수준수치해석·체비쇼프스펙트럼·유한요소·비선형해법
+
+| ID | 문제 및 활용 사례 | 검증 상태 | 실시간 실행 및 수치 검증 결과 |
+| :---: | :--- | :---: | :--- |
+| `P319` | 대칭 Lanczos(2회 MGS 재직교화) 희소 공간공분산(CsrMatrix) 지배 고유모드 추출 vs Jacobi 검증 | **PASS** | `Krylov m=15/20, λ1=12.440914(Jacobi오차=7.11e-15), λ2=9.967484(오차=3.22e-13)` |
+| `P320` | Higham [6/6] 스케일링-제곱 Padé 행렬지수 exp(AT) 48시간 코리올리 관성진동 운동에너지 보존 | **PASS** | `fT=17.28rad, 운동에너지 E0=4.0->ET=4.0000000000000(/ΔE/=2.93e-14), 상태오차=9.16e-15` |
+| `P321` | 1D P1 모자 기저 유한요소법(FEM) 적설-동토 2층 불연속 열전도 경계값 문제 및 플럭스 연속 검증 | **PASS** | `격자=200요소(열전도비 1:4), 경계면온도=1.00000(참값 1.0), 최대오차=3.99e-5` |
+| `P322` | Chebyshev-Gauss-Lobatto(N=16) 스펙트럼 미분행렬 및 1D Helmholtz BVP 지수적 스펙트럼 수렴 검증 | **PASS** | `N=16 스펙트럼 미분오차=2.22e-15, Helmholtz BVP 최대오차=3.33e-15` |
+| `P323` | 적응형 Gauss-Kronrod G7-K15 구적법 첨예 적외선 흡수 Voigt 스펙트럼 선형 함수 고정밀 적분 | **PASS** | `적분값=0.999777183098(참값=0.999777183098), 실제오차=1.11e-16, 추정오차=8.67e-13` |
+| `P324` | 자연 3차 스플라인(CubicNaturalSpline) 표준대기 라디오존데 지정기압면 기온 및 기온감률(dT/dz) 보간 | **PASS** | `지정면오차=5.68e-14K, 전고도기온오차=1.17e-3K, 감률오차=2.76e-3K/km` |
+| `P325` | Salzer 무게중심 체비쇼프 보간(N=24) Runge 현상 억제 vs 등간격 다항식 경계 발산 대조 검증 | **PASS** | `Chebyshev 최대오차=0.0081(< 0.02) vs 등간격 Lagrange 발산오차=257.2` |
+| `P326` | 5점 2차 Savitzky-Golay 필터 라이다 기온역전층 연직 경도(dT/dz) 잡음 억제 및 2차 곡률 보존 | **PASS** | `2차다항식오차=1.46e-12, 역전층 dT/dz RMSE: 차분=9.96->SG=2.66K/km` |
+| `P327` | Brent-Dekker 구간 보장 근 탐색 얼음-알베도·수증기 피드백 복사-대류 평형온도 초고속 수렴 | **PASS** | `평형온도 T_eq=291.654557K, 에너지잔차=8.53e-14W/m², 함수평가=10회(< 15)` |
+| `P328` | Good Broyden 준뉴턴 Rank-1 비선형 해법 무야코비안 지표면 현열·잠열·수분 결합 평형 방정식 풀이 | **PASS** | `반복=5회, 지표온도 Ts=300.037K, 비습 qs=0.01781kg/kg, 잔차노름=4.85e-13` |
+| `P329` | L-안정 암시적 Backward Euler 강성(Stiff, λ=-10^4) 구름화학 이완 적분 vs 명시적 RK4 발산 억제 | **PASS** | `Δt=0.05(/λ1·Δt/=500), 암시적 BE 오차=2.39e-3(< 5e-3) vs 명시적 RK4 8스텝=1.98e75(폭주)` |
+| `P330` | Dormand-Prince RK45 적응형 시간적분 비선형 Brunt-Väisälä/Duffing 중력진동 엄밀 주기 복귀 검증 | **PASS** | `2주기 T=10.1524s(채택=176스텝), 복귀상태오차=3.57e-8(< 1e-6), 에너지오차=1.81e-8` |
+| `P331` | 심플렉틱 Velocity-Verlet 4,000스텝 비선형 파동패킷 해밀토니안 에너지 보존 vs 비심플렉틱 표류 억제 | **PASS** | `4,000스텝 /ΔE/E0/: Verlet=3.62e-5(< 1e-4) vs 명시적 Euler=3.22e0(세속 표류)` |
+| `P332` | 사영 기울기 Box-QP(0 ≤ w ≤ 1) 다중센서 강수 플럭스 변분 융합 및 KKT 상보성 정상성 검증 | **PASS** | `최적가중치=[0.00,1.00,0.28,0.00,0.59], KKT정상성잔차=5.39e-13` |
+| `P333` | 증강 라그랑주 등식제약 QP(Augmented Lagrangian) 3차원 바람장 질량보존 무발산 변분 보정 | **PASS** | `발산잔차 //Au-b//: 보정전=5.108 -> 보정후=1.11e-12, KKT잔차=2.33e-14` |
+| `P334` | Lee-Seung 비음수 행렬분해(NMF) 도시-연안 복합 PM2.5 수용모델 황사·해염·2차황산염 오염원 분리 | **PASS** | `관측행렬=12x8(k=3 오염원), 비음수보장=true, 복원 Frobenius RMSE=0.0002(< 0.05)` |
+| `P335` | Lanczos + Padé exp(tG) + Gauss-Kronrod 3중 결합 감쇠 중력파 연산자 스펙트럼 소산 에너지 항등식 검증 | **PASS** | `Lanczos tr오차=3.55e-15, E(0)-E(T)=3.403373 vs GK소산적분=3.403373(오차=8.88e-15)` |
+
+---
+
+## 27. 인과추론·밴딧·가우시안프로세스·분위수컨포멀·생존분석
+
+| ID | 문제 및 활용 사례 | 검증 상태 | 실시간 실행 및 수치 검증 결과 |
+| :---: | :--- | :---: | :--- |
+| `P336` | Exact Cholesky GPR (RBF 커널) 2D 기온 공간 내삽 — 관측소 사후분산 붕괴·공백역 분산 팽창 및 주변우도 검증 | **PASS** | `내삽오차=0.0000K, 관측분산=1.00e-8 << 내삽분산=0.0004 << 공백역분산=9.00, logML=-3.04` |
+| `P337` | UCB1 다중슬롯 밴딧 기상레이더 최적 고도각 스캔 적응 선택 — 준선형 후회(Regret/T < 0.08) 및 최적암 집중 | **PASS** | `최적고도각 선택비율=98.4%, 누적후회=21.29, 평균후회(R/T)=0.0085` |
+| `P338` | Marsaglia-Tsang Beta-Bernoulli Thompson Sampling 수치예보 물리 모수화 스킴 베이지안 수렴(>80% 최적 선택) | **PASS** | `최적 물리모수화 선택비율=98.8%, 평균후회(R/T)=0.0062, 호출분포=[5, 16, 1976, 3]` |
+| `P339` | Disjoint LinUCB 컨텍스트 밴딧 & Sherman-Morrison 역행렬 갱신 연안·산악 레짐별 악기상 특보 라우팅 | **PASS** | `웜업 후 최적특보 정확도=100.0%, Sherman-Morrison 역행렬 최대오차=8.88e-15` |
+| `P340` | Huber IRLS 강건 M-추정 회귀 — +50K 라디오존데 텔레메트리 스파이크 오염 하 표준 기온감률(-6.50 K/km) 복원 | **PASS** | `Huber 기울기=-6.4557(오차=0.0443 < 0.08) vs OLS 편향기울기=-3.5563(오차=2.94)` |
+| `P341` | L2 정규화 Newton-Raphson 헤시안 로지스틱 회귀 CAPE·CIN 기반 대류성 뇌우 발생 판별(검증 100% 분리) | **PASS** | `최종 NLL=0.0027 (<0.25), 검증분리도=100%, 가중치=[-0.00, 2.90, -2.38]` |
+| `P342` | RANSAC 강건 2D 직선 피팅 — 35% 철새 이동 레이더 클러터 이상치 완벽 배제 및 연직 윈드시어 복원 | **PASS** | `복원 시어=3.1995 (오차=0.0005 < 0.05), 정상게이트=26/26, 클러터배제=14/14` |
+| `P343` | Pinball 비대칭 분위수 선형회귀(τ=0.10, 0.90) — 우편향 돌풍(Wind Gust) 상·하한 포락선 추정(>75% 포괄) | **PASS** | `포괄비율=80.0%, q90 기울기=1.334 > q10 기울기=1.236, 최소폭(q90-q10)=2.61m/s` |
+| `P344` | Romano-Patterson-Candès 컨포멀 분위수 회귀(CQR) — 이분산 난류 돌풍 ≥90% 유효 커버리지 및 적응형 구간폭 | **PASS** | `테스트 커버리지=92.2% (≥90%), 고난류 구간폭=17.90 > 정온 구간폭=4.09, q_hat=0.426` |
+| `P345` | Fisher LDA 선형판별분석 이중편파 기상레이더(Z_H, Z_DR) 우박(Hail) 대 강우(Rain) 수상체 100% 분리 | **PASS** | `분리율=100% (강우최대=2.97 < 임계=4.46 < 우박최소=5.95), w=[0.114, -0.993]` |
+| `P346` | Silverman 자동 대역폭 1D 가우시안 KDE 동계·하계 양봉 기온 확률밀도 첨두 분해 및 사다리꼴 적분(=1.0) 검증 | **PASS** | `Silverman h=5.679, 동계피크=-3.9°C/하계피크=25.4°C, 확률밀도적분=0.99903` |
+| `P347` | Isolation Forest 무감독 경로깊이 이상탐지 — 24개 정상 종관 AWS 중 2개 고장 센서(점수 > 0.65) 고립 | **PASS** | `고장AWS 점수=[0.826, 0.823] (>0.65), 정상24개 평균=0.387 (<0.52, 최대=0.469)` |
+| `P348` | Breunig 국소 이상치 인자(LOF) — 고밀도 정온 클러스터 인접 국소 밀도 마이크로버스트 이상치(LOF > 2.5) 검출 | **PASS** | `마이크로버스트 LOF=5.70 (>2.5) vs 고밀도 클러스터 중앙값 LOF=1.034 (<1.25)` |
+| `P349` | Pearl 백도어 보정 인과추론(ATE) — 종관 수증기 교란에 의한 에어로졸-강수 Simpson 역설 해소(음의 상관 -> 양의 인과) | **PASS** | `단순차이(교란편향)=-4.400mm/h (<-0.3) -> 백도어 인과 ATE=+1.200mm/h (>+0.8)` |
+| `P350` | Granger 인과성 VARX F-검정 — ENSO 해수면온도 -> 동아시아 여름 강수 단방향 지연 인과성 검출 | **PASS** | `F(ENSO->강수)=86.36 (>15.0) >> 역방향 F(강수->ENSO)=0.102 (<2.5)` |
+| `P351` | Kaplan-Meier 비모수 생존함수 추정 — 우측 중도절단(진행 중 가뭄) 포함 유역 가뭄 지속확률 곡선 검증 | **PASS** | `체크포인트=4/4, 해석해 최대오차=1.11e-16, S(2주)=0.800->S(12주)=0.206` |
+| `P352` | 2D 구형 배리오그램 보통 크리깅(Ordinary Kriging) 강수 공간추정 — 우량계 정확보간(분산=0) 및 상관거리 외 분산 증가 | **PASS** | `관측점오차=0.00e0(분산=0.00e0), 유역내분산=7.52 < 원거리분산=33.12` |
+
+---
+
+## 28. Mamba-2(SSD)·MoE무보조라우팅·플로우매칭·PINN·연합보안집계
+
+| ID | 문제 및 활용 사례 | 검증 상태 | 실시간 실행 및 수치 검증 결과 |
+| :---: | :--- | :---: | :--- |
+| `P353` | Mamba-2 구조적 상태공간 이중성(SSD) — O(TN) 순환 스캔과 1-준분리 이차 행렬 연산자 Y=(L∘CB^T)X 기계정밀도 일치 | **PASS** | `T=32, N=8, 순환-행렬 이중성 최대오차=7.77e-16 (<1e-12), 피크출력=0.880` |
+| `P354` | DeepSeek-V3 무보조손실(Aux-Loss-Free) MoE 동적 바이어스 라우팅 — 게이트 오염 없이 4개 기상 전문가 부하균형 달성 | **PASS** | `부하불균형비 4.00->1.13 (최종분포=[17, 17, 15, 15]), 무편향 게이트오차=1.78e-15` |
+| `P355` | 조건부 최적수송 플로우 매칭(OT-CFM) — 가우시안 잠재잡음에서 우편향 강수분포로의 연속 속도장 학습 및 RK2 수송 | **PASS** | `CFM 손실 13.363->0.0830 (99.4% 감소), 목표평균=3.58/수송평균=3.56mm` |
+| `P356` | 일관성 증류(Consistency Distillation) — 40스텝 비선형 기상 ODE 궤적을 1-스텝 직접 생성기로 압축(MSE < 0.02) | **PASS** | `40스텝->1스텝 증류 MSE=5.49e-4 (<0.02), 최대궤적오차=0.0405` |
+| `P357` | 1D 푸리에 신경 연산자(FNO) 스펙트럼 합성곱 — N=16 대 N=32 격자 해상도 불변성(Discretization Invariance) 검증 | **PASS** | `유지모드=4, N=16 vs N=32 공점 최대오차=4.44e-16 (<1e-12)` |
+| `P358` | 물리정보 신경망(PINN) 1D Helmholtz(-u''+λu=f) 콜로케이션 해법 — 디리클레 경계 리프팅 및 해석해 일치(<1e-10) | **PASS** | `PDE 잔차 RMSE=6.04e-15 (<1e-10), 내부 해석해 최대오차=6.66e-16 (<1e-10)` |
+| `P359` | GraphCast형 기상 메쉬 메시지패싱 신경망(MPNN) — 6노드 구면 메쉬 기압·기온 아노말리 전파 및 잔차 유계 안정성 | **PASS** | `1스텝 적도전파노름=0.152, 8스텝 남극도달노름=0.1818, 최대상태크기=0.911` |
+| `P360` | Rafailov 직접선호최적화(DPO) 예보관 특보 문안 정렬 — 해석적 그래디언트(<1e-7 FD 일치) 및 선호정확도 100% 달성 | **PASS** | `FD 그래디언트오차=4.51e-11, DPO 손실 0.726->0.206, 선호정확도 17%->100%` |
+| `P361` | Chen Lion 부호 모멘텀(Sign-Momentum) 옵티마이저 — 조건수 κ=100 비등방 이차함수(100x²+y²) 원점 초고속 수렴 | **PASS** | `목적함수 212.97->0.00036, 최종 파라미터=(0.0019, 0.0005), 원점거리=0.0020` |
+| `P362` | Foret 첨예도 인식 최소화(SAM) — 고곡률 첨예 함정 탈출 및 평탄 분지(Flat Basin) 수렴으로 섭동 일반화 손실 개선 | **PASS** | `SAM 수렴점 x=0.94(곡률=1.18, 섭동손실=-0.887) vs 일반GD x=-1.00(곡률=104.5, 섭동손실=0.023)` |
+| `P363` | Fujimoto TD3 Twin-Q 클리핑 이중 벨만 백업 — 잡음 행동가치 max 연산자의 양(+)의 과대추정 편향 제거 | **PASS** | `진값 y*=2.90, 단순 max 백업=3.768 (>y*+0.3) -> Twin-Q 클리핑=2.869 (≤y*+0.05)` |
+| `P364` | Yadav TIES-Merging 다중 기상특화 LoRA 태스크 벡터(태풍·폭설·폭염) 병합 — 반대부호 간섭 해소로 단순평균 압도 | **PASS** | `TIES 복원 MSE=0.0000 << 단순평균 MSE=1.997 (1997268518518.5배 정밀), 부호일치=12/12` |
+| `P365` | Lin 활성화 인식 가중치 양자화(AWQ INT4) — 상위 1% 고진폭 채널(RMS=50) 보호로 단순 RTN 대비 출력오차 >3배 절감 | **PASS** | `출력 MSE //(W-W_hat)X//_F^2: AWQ=0.1399 vs RTN=2.2041 (15.8배 오차 감소 > 3x)` |
+| `P366` | Matryoshka 다중 접두사(d=4, 8, 16) 표현학습 — 4배 메모리 압축(d=4) 하 전 계층 과거 유사기상 Top-1 검색 불변 | **PASS** | `d=[4,8,16] Top-1 유사사례=#3 일치(cos=[1.000, 1.000, 1.000]), 메모리 절감=4x` |
+| `P367` | Bonawitz 쌍별 마스킹 연합 보안집계(SecAgg) — 5개 기상관측소 개별 그래디언트 완벽 은닉(||u-g||>1) 및 합계 무손실 복원(<1e-12) | **PASS** | `최소 마스크 편차 //u_i-g_i//_2=203.1 (>1.0), 서버 집계 복원오차=2.00e-14 (<1e-12)` |
+| `P368` | 하이브리드 Mamba-2(SSD) + 무보조 MoE + AWQ INT4 + DPO 정렬 차세대 기상 에이전트 추론 블록 통합 검증 | **PASS** | `SSD오차=3.3e-16, MoE부하=[4, 10, 9, 9], AWQ이득=40.6x, DPO손실 0.755->0.205(정확도=100%)` |
+
+---
+
+## 29. 기상레이더·위성복사전달·대기화학·수문빙권·생물기상
+
+| ID | 문제 및 활용 사례 | 검증 상태 | 실시간 실행 및 수치 검증 결과 |
+| :---: | :--- | :---: | :--- |
+| `P369` | 기상레이더 Marshall-Palmer Z-R vs 이중편파(Z_H, Z_DR, K_DP) 층운형 강우 일치 및 58dBZ 우박코어 과대추정 억제 | **PASS** | `층운 32dBZ: Z-R=3.65/DualPol=3.04mm/h / 우박 58dBZ: Z-R=153.8 vs DualPol=45.1mm/h` |
+| `P370` | 이중편파 레이더 K_DP(0.5->3.5 deg/km) 열대 강우대 준선형 스케일링 및 편평 우적(Z_DR>0) 입경 보정 검증 | **PASS** | `R(0.5)=19.1->R(3.5)=94.4mm/h (배율=4.951x, 오차=1.8e-15), Z_DR보정 67.5->47.3mm/h` |
+| `P371` | S-밴드 도플러 기상레이더 나이퀴스트 속도 접힘(v_nyq=25m/s) Itoh 위상 언래핑 ±48m/s 토네이도 메소사이클론 복원 | **PASS** | `접힘범위 /v_fold/<=21.8m/s -> 복원 최대속도 ±48.0m/s, 최대 복원오차=1.07e-14 m/s` |
+| `P372` | CODATA 정확 상수 10.8μm 적외 대기창 Planck 분광복사휘도 정방향 산출 및 밝기온도(T_b) 기계정밀도 역산 | **PASS** | `210K..310K 분광복사휘도=1.43..11.18 W/(m^2·sr·μm), 최대 밝기온도 역산오차=0.00e0 K` |
+| `P373` | 정지궤도 위성 분리창(11μm/12μm, ΔT=1.8K) 해수면온도(SST) 습윤 경계층 수증기 감쇠 및 45° 경사경로 보정 | **PASS** | `T11=297.20K -> 직하점 SST=301.42K(+4.22K), 45° 경사관측 SST=301.81K(+0.39K 추가보정)` |
+| `P374` | Rodgers (2000) 최적추정법(OEM) 4층 위성 적외사운더 연직 기온 역산 불확실성 수축 및 신호자유도(DFS>2) 검증 | **PASS** | `DFS=3.78/4.0, 프로파일 RMSE 5.27K -> 0.486K, 사후 표준편차 최대=1.80K (< 사전 6.0K)` |
+| `P375` | Chapman 성층권 오존층 UV-C 산소 광해리 생성률 중부성층권(20–30km) 극대 및 태양천정각(0°->60°) 상향 이동 | **PASS** | `천정각 0° z_max=24.48km -> 60° z_max=29.47km (+4.99km 상향, 이론 H·ln2 오차=2.7e-15)` |
+| `P376` | 대류권 Leighton NO-NO2-O3 강성(Stiff, Δt=600s) 암시적 광화학 적분 NOx·Ox 보존 및 광정상비(Φ≈1.0) 수렴 | **PASS** | `평형 [NO]=14.22, [NO2]=20.78, [O3]=29.22ppb / NOx오차=0.0e0, Ox오차=0.0e0, Φ=1.000000` |
+| `P377` | Briggs Pasquill-Gifford 가우시안 플룸 60m 굴뚝 SO2 주간 대류불안정('A') vs 야간 강안정('F') 지표 최대농도 풍하 이동 | **PASS** | `불안정('A') 지표피크 x=200m(1186.0μg/m^3) vs 야간안정('F') x=5650m(212.2μg/m^3, 28.2x 원거리)` |
+| `P378` | Kessler 온난우 구름미세물리(과포화 응결·자동변환·포집·증발) 총수분 비습(q_v+q_c+q_r) 기계정밀도 보존 | **PASS** | `빗물 q_r 0.20->=5.48g/kg 성장, 음수 종=0건, 총수분 보존 최대오차=3.47e-18 kg/kg` |
+| `P379` | FAO-56 Penman-Monteith 기준작물 증발산량(ET0) 하계 복사-이류 가뭄(>5mm/day) vs 동계 저온습윤(<1.5mm/day) | **PASS** | `하계 폭염·건조풍 ET0=10.97 mm/day (>5.0) vs 동계 저온습윤 ET0=0.63 mm/day (<1.5)` |
+| `P380` | 암시적 뉴턴 Green-Ampt 집중호우 습윤전선 토양침투율 감쇠 및 Hortonian 지표 돌발홍수 유출 수지 보존 | **PASS** | `침투율 55.4->20.4mm/h 단조감소, 누적침투=44.3mm/유출=63.7mm, 수지오차=0.00e0mm` |
+| `P381` | Muskingum 하도 홍수파 추적 첨두유량 감쇠(max_out < max_in), 도달 지체시간 및 총 홍수체적 보존(<0.01%) | **PASS** | `첨두유량 240.0(t=5h) -> 144.2m^3/s(t=7h), 총유출 체적오차=0.0000%` |
+| `P382` | 온도지수(Degree-Day) 고산 동계 적설축적(SWE) 및 춘계 융설(Freshet) 유출 계절 물수지 기계정밀도 보존 | **PASS** | `최대 적설수량 SWE=145.0mm, 최대 융설·강우유출=38.3mm/day, 물수지 오차=0.00e0mm` |
+| `P383` | Stefan 북극 해빙 열역학 성장 방정식 단열 음의 피드백(4배 동결도일 FDD -> 정확히 2배 해빙 두께) 검증 | **PASS** | `FDD 300->1200: 두께 0.596m->1.192m (배율=2.000000x, 오차=0.0e0), 다년생빙 추가성장=0.416m` |
+| `P384` | UNESCO EOS-80 해수 상태방정식 등밀도 수괴(ρ1=ρ2) 50:50 혼합 비선형 고밀도화(Cabbeling, ρ_mix > max(ρ1,ρ2)) | **PASS** | `수괴1(33.80PSU,1C)=수괴2(36.44PSU,15C)=1027.081kg/m^3(/Δρ/=2.3e-13) -> 혼합수괴=1027.367(+0.286kg/m^3 침강)` |
+| `P385` | Munk (1950) 수평와점성 서안경계류 유선함수 연안 수송량 오버슈트(ψ_max > 1.07) 및 외해 재순환 역류 검증 | **PASS** | `서안 최대 수송 유선함수 ψ_max=1.1091(x/L=0.052) > Sverdrup 1.00, 외해 역류기울기 dψ/dx=-4.61` |
+| `P386` | 하지(Day=172) 대기상단(TOA) 일평균 태양복사 북극 백야(24.0h, 적도 초과 입사) vs 남극 극야(0.0h, 0 W/m^2) | **PASS** | `북위85° 백야=24.0h/Q=521.7W/m^2 (> 적도 384.6W/m^2) vs 남위85° 극야=0.0h/Q=0.0W/m^2` |
+| `P387` | 생물기상 체감온도 북극 블리자드 풍속냉각지수(-15C, 40km/h -> WC<-25C) 및 열대 폭염 야외 WBGT(>31C) 경보 | **PASS** | `혹한 블리자드 체감온도 Wind-Chill=-27.45C (<-25C) / 열대 폭염 야외 WBGT=35.59C (>31C)` |
+| `P388` | 1D 위도별 Budyko-Sellers 에너지균형모형(S0=1361W/m^2) 빙하-알베도 피드백 기후 쌍안정성(현대 온난지구 vs 눈덩이지구) | **PASS** | `+15C 초기장 -> 무빙면적=100.0%(적도 26.5C) vs -40C 초기장 -> 눈덩이지구 무빙=0.0%(적도 -30.1C)` |
+
+---
+
+## 30. 지구시스템 초융합·보안원격탐사·400문제 그랜드 마스터
+
+| ID | 문제 및 활용 사례 | 검증 상태 | 실시간 실행 및 수치 검증 결과 |
+| :---: | :--- | :---: | :--- |
+| `P389` | [원격탐사+역문제 융합] 이중편파 레이더 K_DP 강우산출 + 도플러 나이퀴스트 언래핑 + Rodgers OEM 위성 온도역산 | **PASS** | `DualPol=67.0mm/h(Z-R 178 억제), 도플러오차=3.6e-15, OEM DFS=3.77/RMSE=0.482K` |
+| `P390` | [기하+무결성 융합] 폭풍셀 볼록껍질 + Sutherland-Hodgman 유역 클리핑 + Hamming(8,4) SECDED 복원 + HMAC-SHA256 서명 | **PASS** | `교차경보 면적=13.61/25.0km^2(중심내부=true), SECDED 정정=62비트, HMAC 일치=true` |
+| `P391` | [스펙트럼+심플렉틱 융합] Chebyshev 스펙트럼 Helmholtz 연직모드 해법 + Störmer-Verlet 내부중력파 해밀토니안 보존 | **PASS** | `Chebyshev BVP 최대오차=2.44e-15, 2000스텝 에너지드리프트 Verlet=1.75e-4 vs 명시적Euler=3.36` |
+| `P392` | [대기화학+강성수치 융합] Leighton 암시적 NOx-O3 광화학 + Pasquill-Gifford 플룸 + Lee-Seung NMF 에어로졸 오염원 분해 | **PASS** | `광화학 보존오차=0.0e0, 8관측소×6종 에어로졸 3오염원 NMF 복원 RMSE=0.0124 (상대오차 0.14%)` |
+| `P393` | [육상-수문-빙권 결합] 적설융해 + Penman-Monteith ET0 + Green-Ampt 침투 + Muskingum 홍수추적 유역 완전 물수지 폐합 | **PASS** | `육상물수지 오차=0.00e0mm, 하도 첨두감쇠 185.0->101.7m^3/s, 하도체적오차=0.0000%` |
+| `P394` | [인과추론+이상탐지 융합] Isolation Forest 관측QC + RANSAC 연직윈드시어 추출 + Pearl 백도어 에어로졸-강수 인과효과 | **PASS** | `iForest 이상치=0.85>0.45, RANSAC 시어=6.50m/s/km(17/20), 인과ATE=-2.50(단순차이 +4.75 역전해소)` |
+| `P395` | [지구통계+분위수컨포멀 융합] 2D KD-Tree 관측소 탐색 + 구형 보통 크리깅 + 정확 GPR + CQR 90% 돌풍 예측구간 | **PASS** | `반경내 관측소=5개 -> 크리깅 돌풍=18.64m/s(분산 0.79), GPR(3h)=23.11m/s, CQR 피복률=92.5%` |
+| `P396` | [차세대시퀀스+경량화 융합] Mamba-2 SSD 이중성 + DeepSeek 무보조손실 MoE 라우팅 + AWQ INT4 현저채널 양자화 | **PASS** | `SSD 이중성오차=1.11e-16, MoE 전문가부하=[9, 11, 14, 14], AWQ 출력오차=0.0653 vs RTN=0.6076 (89.2% 절감)` |
+| `P397` | [물리AI+생성모델 융합] 1D FNO 무격자 해상도불변 연산자 + PINN Helmholtz 물리제약 + OT 플로우매칭·1스텝 증류 다운스케일링 | **PASS** | `FNO(16↔64) 불변오차=2.22e-16, PINN 잔차=3.34e-15, CFM손실 4.07->0.0001, 1스텝증류 MSE=6.20e-6` |
+| `P398` | [온라인의사결정+연합보안 융합] LinUCB 위상배열레이더 탐색 + Twin-Q 과대추정 억제 + Bonawitz 보안집계 + TIES 어댑터 병합 | **PASS** | `LinUCB 악기상섹터=40/40회, TwinQ 6.56->5.71, SecAgg 마스킹=70.0/합산오차=5.8e-15, TIES[0]=0.80` |
+| `P399` | [기후역학+생존분석 융합] Budyko-Sellers 기후쌍안정 + 북극전선 해수 Cabbeling 침강 + Kaplan-Meier 대가뭄 생존곡선 | **PASS** | `EBM 무빙=100.0%/0.0%, Cabbeling Δρ=+0.152kg/m^3, 대가뭄 생존율 S(1.5y)=0.92->S(9.5y)=0.144` |
+| `P400` | MetML v0.8 400문제 그랜드 마스터(Shamir·SECDED·HMAC·OEM·ETKF-4DVar·SFNO·FNO·WENO5·Kessler-수문·Mamba2-MoE·MetLm-DPO·CQR-SecAgg-LQR) | **PASS** | `Shamir+HMAC(OK)->OEM(DFS=3.76)+4DVar(0.0000)->SFNO(0.0194)->수문(247->157)->Mamba2(1.1e-16)->MetLm(0.07)/DPO(acc=1.0)->SecAgg(0.0e0)+LQR(1.3e-9)` |
+
+---
+
+소스 구현 위치: [`crates/metml-cli/src/use_cases/`](../crates/metml-cli/src/use_cases/), [`crates/metml-core/src/geom_crypto.rs`](../crates/metml-core/src/geom_crypto.rs), [`crates/metml-tensor/src/scientific_computing.rs`](../crates/metml-tensor/src/scientific_computing.rs), [`crates/metml-nn/src/probabilistic_causal.rs`](../crates/metml-nn/src/probabilistic_causal.rs), [`crates/metml-nn/src/frontier_v8.rs`](../crates/metml-nn/src/frontier_v8.rs), [`crates/metml-weather/src/earth_system.rs`](../crates/metml-weather/src/earth_system.rs)

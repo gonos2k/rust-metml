@@ -110,6 +110,11 @@ pub fn execute_cpu(
     inputs: &BTreeMap<String, Tensor<Finite>>,
 ) -> AxiomResult<Vec<Tensor<Finite>>> {
     let mut values: Vec<Option<Tensor<Finite>>> = vec![None; graph.nodes.len()];
+    fn get_val(vals: &[Option<Tensor<Finite>>], id: usize) -> AxiomResult<&Tensor<Finite>> {
+        vals.get(id).and_then(|slot| slot.as_ref()).ok_or_else(|| {
+            AxiomError::IrError(format!("invalid or unevaluated SSA NodeId({id})"))
+        })
+    }
 
     for node in &graph.nodes {
         let val = match &node.op {
@@ -127,40 +132,43 @@ pub fn execute_cpu(
                 t
             }
             OpKind::MatMul { lhs, rhs } => {
-                let a = values[lhs.0].as_ref().unwrap();
-                let b = values[rhs.0].as_ref().unwrap();
+                let a = get_val(&values, lhs.0)?;
+                let b = get_val(&values, rhs.0)?;
                 a.matmul(b)?
             }
             OpKind::Add { lhs, rhs } => {
-                let a = values[lhs.0].as_ref().unwrap();
-                let b = values[rhs.0].as_ref().unwrap();
+                let a = get_val(&values, lhs.0)?;
+                let b = get_val(&values, rhs.0)?;
                 a.add(b)?
             }
             OpKind::Mul { lhs, rhs } => {
-                let a = values[lhs.0].as_ref().unwrap();
-                let b = values[rhs.0].as_ref().unwrap();
+                let a = get_val(&values, lhs.0)?;
+                let b = get_val(&values, rhs.0)?;
                 a.mul(b)?
             }
-            OpKind::SiLU { input } => values[input.0].as_ref().unwrap().silu()?,
+            OpKind::SiLU { input } => get_val(&values, input.0)?.silu()?,
             OpKind::RmsNorm {
                 input,
                 weight,
                 eps_bits,
             } => {
-                let x = values[input.0].as_ref().unwrap();
-                let w = values[weight.0].as_ref().unwrap();
+                let x = get_val(&values, input.0)?;
+                let w = get_val(&values, weight.0)?;
                 x.rmsnorm(w, f32::from_bits(*eps_bits))?
             }
-            OpKind::Softmax { input } => values[input.0]
-                .as_ref()
-                .unwrap()
+            OpKind::Softmax { input } => get_val(&values, input.0)?
                 .softmax_last_dim()?
                 .into_finite(),
             OpKind::FusedMatMulAddSiLU { lhs, rhs, bias } => {
-                let a = values[lhs.0].as_ref().unwrap();
-                let b = values[rhs.0].as_ref().unwrap();
-                let bias_t = values[bias.0].as_ref().unwrap();
+                let a = get_val(&values, lhs.0)?;
+                let b = get_val(&values, rhs.0)?;
+                let bias_t = get_val(&values, bias.0)?;
                 let mm = a.matmul(b)?;
+                if mm.shape().len() != 2 {
+                    return Err(AxiomError::IrError(
+                        "FusedMatMulAddSiLU expects 2D MatMul result".to_string(),
+                    ));
+                }
                 let m_data = mm.to_vec_f32();
                 let b_data = bias_t.to_vec_f32();
                 let rows = mm.shape()[0];
@@ -197,9 +205,9 @@ pub fn execute_cpu(
                 weight,
                 eps_bits,
             } => {
-                let xv = values[x.0].as_ref().unwrap();
-                let rv = values[residual.0].as_ref().unwrap();
-                let wv = values[weight.0].as_ref().unwrap();
+                let xv = get_val(&values, x.0)?;
+                let rv = get_val(&values, residual.0)?;
+                let wv = get_val(&values, weight.0)?;
                 if xv.shape() != rv.shape() {
                     return Err(AxiomError::ShapeMismatch {
                         expected: xv.shape().to_vec(),
@@ -237,8 +245,8 @@ pub fn execute_cpu(
                 Tensor::<Finite>::from_vec(out, xv.shape().to_vec())?
             }
             OpKind::FusedSwiGLU { gate, up } => {
-                let gt = values[gate.0].as_ref().unwrap();
-                let ut = values[up.0].as_ref().unwrap();
+                let gt = get_val(&values, gate.0)?;
+                let ut = get_val(&values, up.0)?;
                 if gt.shape() != ut.shape() {
                     return Err(AxiomError::ShapeMismatch {
                         expected: gt.shape().to_vec(),
@@ -255,17 +263,26 @@ pub fn execute_cpu(
                 Tensor::<Finite>::from_vec(out, node.shape.clone())?
             }
         };
-        values[node.id.0] = Some(val);
+        let Some(slot) = values.get_mut(node.id.0) else {
+            return Err(AxiomError::IrError(format!(
+                "SSA NodeId({}) out of bounds for graph of {} nodes",
+                node.id.0,
+                graph.nodes.len()
+            )));
+        };
+        if slot.is_some() {
+            return Err(AxiomError::IrError(format!(
+                "duplicate SSA definition for NodeId({})",
+                node.id.0
+            )));
+        }
+        *slot = Some(val);
     }
 
     graph
         .outputs
         .iter()
-        .map(|o| {
-            values[o.0]
-                .clone()
-                .ok_or_else(|| AxiomError::IrError(format!("missing output node {}", o.0)))
-        })
+        .map(|o| get_val(&values, o.0).cloned())
         .collect()
 }
 
@@ -285,10 +302,14 @@ fn sanitize_ident(s: &str) -> String {
 }
 
 fn node_var_name(graph: &IrGraph, id: usize) -> String {
-    match &graph.nodes[id].op {
-        OpKind::Input { name } => format!("in_{}", sanitize_ident(name)),
+    match graph.nodes.get(id).map(|n| &n.op) {
+        Some(OpKind::Input { name }) => format!("in_{}", sanitize_ident(name)),
         _ => format!("v{id}"),
     }
+}
+
+fn node_rank(graph: &IrGraph, id: usize) -> usize {
+    graph.nodes.get(id).map_or(0, |n| n.shape.len())
 }
 
 fn op_tag_name(op: &OpKind) -> &'static str {
@@ -352,7 +373,7 @@ fn lower_cuda_or_hip(
     let bn = schedule.block_n.max(1);
     let bk = schedule.block_k.max(1);
     let threads = tx_dim * ty_dim;
-    let swz = schedule.swizzle_xor_bits;
+    let swz = schedule.swizzle_xor_bits.min(5);
 
     let mut s = String::new();
     if target == CodegenTarget::Hip {
@@ -407,7 +428,7 @@ fn lower_cuda_or_hip(
                 let a = node_var_name(graph, lhs.0);
                 let b = node_var_name(graph, rhs.0);
                 let bias_var = node_var_name(graph, bias.0);
-                let is_2d = graph.nodes[bias.0].shape.len() == 2;
+                let is_2d = node_rank(graph, bias.0) == 2;
                 emit_cuda_gemm_stage(
                     &mut s,
                     &fn_name,
@@ -503,8 +524,7 @@ fn lower_cuda_or_hip(
             OpKind::Add { lhs, rhs } => {
                 let a = node_var_name(graph, lhs.0);
                 let b = node_var_name(graph, rhs.0);
-                let is_1d =
-                    graph.nodes[lhs.0].shape.len() == 2 && graph.nodes[rhs.0].shape.len() == 1;
+                let is_1d = node_rank(graph, lhs.0) == 2 && node_rank(graph, rhs.0) == 1;
                 let rhs_idx = if is_1d { "i % cols" } else { "i" };
                 let _ = writeln!(
                     s,
@@ -522,8 +542,7 @@ fn lower_cuda_or_hip(
             OpKind::Mul { lhs, rhs } => {
                 let a = node_var_name(graph, lhs.0);
                 let b = node_var_name(graph, rhs.0);
-                let is_1d =
-                    graph.nodes[lhs.0].shape.len() == 2 && graph.nodes[rhs.0].shape.len() == 1;
+                let is_1d = node_rank(graph, lhs.0) == 2 && node_rank(graph, rhs.0) == 1;
                 let rhs_idx = if is_1d { "i % cols" } else { "i" };
                 let _ = writeln!(
                     s,
@@ -760,7 +779,7 @@ fn lower_wgsl(
     let bn = schedule.block_n.max(1);
     let bk = schedule.block_k.max(1);
     let threads = tx_dim * ty_dim;
-    let swz = schedule.swizzle_xor_bits;
+    let swz = schedule.swizzle_xor_bits.min(5);
 
     let mut s = String::new();
     let _ = writeln!(
@@ -828,7 +847,7 @@ fn lower_wgsl(
                 let epilogue = match &node.op {
                     OpKind::FusedMatMulAddSiLU { bias, .. } => {
                         let bvar = node_var_name(graph, bias.0);
-                        if graph.nodes[bias.0].shape.len() == 2 {
+                        if node_rank(graph, bias.0) == 2 {
                             format!(
                                 "var v = acc[im * {tn}u + jn] + {bvar}[row * dims.N + col]; v = v / (1.0 + exp(-v));"
                             )
@@ -951,9 +970,7 @@ fn {fn_name}(
             OpKind::Add { lhs, rhs } => {
                 let a = node_var_name(graph, lhs.0);
                 let b = node_var_name(graph, rhs.0);
-                let rhs_idx = if graph.nodes[lhs.0].shape.len() == 2
-                    && graph.nodes[rhs.0].shape.len() == 1
-                {
+                let rhs_idx = if node_rank(graph, lhs.0) == 2 && node_rank(graph, rhs.0) == 1 {
                     "i % dims.N"
                 } else {
                     "i"
@@ -966,9 +983,7 @@ fn {fn_name}(
             OpKind::Mul { lhs, rhs } => {
                 let a = node_var_name(graph, lhs.0);
                 let b = node_var_name(graph, rhs.0);
-                let rhs_idx = if graph.nodes[lhs.0].shape.len() == 2
-                    && graph.nodes[rhs.0].shape.len() == 1
-                {
+                let rhs_idx = if node_rank(graph, lhs.0) == 2 && node_rank(graph, rhs.0) == 1 {
                     "i % dims.N"
                 } else {
                     "i"
@@ -1070,7 +1085,7 @@ fn lower_metal(
     let bn = schedule.block_n.max(1);
     let bk = schedule.block_k.max(1);
     let threads = tx_dim * ty_dim;
-    let swz = schedule.swizzle_xor_bits;
+    let swz = schedule.swizzle_xor_bits.min(5);
 
     let mut s = String::new();
     let _ = writeln!(
@@ -1114,7 +1129,7 @@ fn lower_metal(
                 let (bias_buf, dims_buf_idx, epilogue) = match &node.op {
                     OpKind::FusedMatMulAddSiLU { bias, .. } => {
                         let bvar = node_var_name(graph, bias.0);
-                        let ep = if graph.nodes[bias.0].shape.len() == 2 {
+                        let ep = if node_rank(graph, bias.0) == 2 {
                             format!(
                                 "float v = acc[im][jn] + {bvar}[row * dims.y + col]; v = v / (1.0f + exp(-v));"
                             )
@@ -1301,9 +1316,7 @@ fn lower_metal(
                 } else {
                     "*"
                 };
-                let rhs_idx = if graph.nodes[lhs.0].shape.len() == 2
-                    && graph.nodes[rhs.0].shape.len() == 1
-                {
+                let rhs_idx = if node_rank(graph, lhs.0) == 2 && node_rank(graph, rhs.0) == 1 {
                     "i % dims.y"
                 } else {
                     "i"
@@ -1359,6 +1372,8 @@ fn lower_metal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::autotune::choose_sparse_vs_dense_heuristic;
+    use crate::graph::NodeId;
     use crate::passes::{optimize_graph, plan_memory_lifetimes};
     use metml_core::{DType, Philox4x32};
     use metml_hal::DeviceRegistry;
@@ -1477,5 +1492,62 @@ mod tests {
         for (a, b) in ref2.iter().zip(fus2.iter()) {
             assert!((a - b).abs() < 1e-5, "1D bias + RmsNorm miscompiled: {a} vs {b}");
         }
+    }
+
+    #[test]
+    fn adversarial_execute_cpu_invalid_node_id_and_swizzle_clamp() {
+        // [II-C05] execute_cpu must return Err(IrError) rather than panicking on invalid NodeId(99)
+        let mut g_bad_out = IrGraph::new();
+        let _x = g_bad_out.add_input("x", vec![2, 2], DType::F32);
+        g_bad_out.set_outputs(vec![NodeId(99)]);
+
+        let mut inputs = BTreeMap::new();
+        inputs.insert("x".into(), Tensor::ones(vec![2, 2]));
+        assert!(matches!(
+            execute_cpu(&g_bad_out, &inputs),
+            Err(AxiomError::IrError(_))
+        ));
+
+        let mut g_bad_op = IrGraph::new();
+        let x0 = g_bad_op.add_input("x", vec![2, 2], DType::F32);
+        let bad_silu = g_bad_op.push_node(
+            OpKind::SiLU { input: NodeId(99) },
+            vec![2, 2],
+            DType::F32,
+        );
+        g_bad_op.set_outputs(vec![x0, bad_silu]);
+        assert!(matches!(
+            execute_cpu(&g_bad_op, &inputs),
+            Err(AxiomError::IrError(_))
+        ));
+
+        // [II-C05] GPU kernel emitters must clamp swizzle_xor_bits <= 5 to prevent >=32-bit shift UB
+        let mut g_mm = IrGraph::new();
+        let a = g_mm.add_input("a", vec![4, 4], DType::F32);
+        let b = g_mm.add_input("b", vec![4, 4], DType::F32);
+        let c = g_mm.matmul(a, b).unwrap();
+        g_mm.set_outputs(vec![c]);
+        let sched_bad = TileSchedule {
+            block_m: 32,
+            block_n: 32,
+            block_k: 16,
+            threads_per_block: 64,
+            swizzle_xor_bits: 64,
+            double_buffer_stages: 1,
+        };
+        for target in [
+            CodegenTarget::Cuda,
+            CodegenTarget::Wgsl,
+            CodegenTarget::Metal,
+            CodegenTarget::Hip,
+        ] {
+            let k = lower_to_target(&g_mm, sched_bad, target);
+            assert!(k.source.contains("swizzle_xor=5"));
+            assert!(!k.source.contains("<< 64"));
+        }
+
+        // [II-L02] Sparse vs dense heuristic handles 10^10 x 10^10 without usize multiplication overflow
+        let kind = choose_sparse_vs_dense_heuristic(10_000_000_000, 10_000_000_000, &[8, 8, 8, 8]);
+        assert_eq!(kind, "ELLPACK_SIMD");
     }
 }

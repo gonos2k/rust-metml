@@ -33,6 +33,17 @@ use metml_weather::{
 const CAT23: &str = "23. 고차수치해석·4D-Var·해양파랑·구름에어로졸";
 const CAT24: &str = "24. 전지구 알고리즘 총동원 융합·마스터 파이프라인";
 
+#[inline]
+fn max_nan(iter: impl IntoIterator<Item = f64>) -> f64 {
+    iter.into_iter().fold(0.0_f64, |acc, x| {
+        if acc.is_nan() || x.is_nan() {
+            f64::NAN
+        } else {
+            acc.max(x)
+        }
+    })
+}
+
 pub fn run_p269_to_p300() -> Vec<UseCaseResult> {
     vec![
         p269_weno5_ssp_rk3_shock_capturing_front_advection(),
@@ -92,17 +103,34 @@ fn p269_weno5_ssp_rk3_shock_capturing_front_advection() -> UseCaseResult {
     // 160 steps of dt = 1/160 at c = 1.0 => exact 1 period T = 1.0!
     let u1 = weno5_periodic_advect_rk3(&u0, 1.0, dx, 1.0 / 160.0, 160).unwrap();
     let mass_err = (u1.iter().sum::<f64>() - mass0).abs();
-    let max_val = u1.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let min_val = u1.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_val = u1.iter().copied().fold(f64::NEG_INFINITY, |acc, x| {
+        if acc.is_nan() || x.is_nan() {
+            f64::NAN
+        } else {
+            acc.max(x)
+        }
+    });
+    let min_val = u1.iter().copied().fold(f64::INFINITY, |acc, x| {
+        if acc.is_nan() || x.is_nan() {
+            f64::NAN
+        } else {
+            acc.min(x)
+        }
+    });
+    let l1_err: f64 = u1.iter().zip(u0.iter()).map(|(a, b)| (a - b).abs()).sum::<f64>() * dx;
     let core_preserved = u1[25] > 0.95;
     // WENO5 suppresses spurious Gibbs overshoots (< 1.5% vs > 10% for linear 5th-order upwind)!
-    let ok = mass_err < 1e-12 && max_val < 1.015 && min_val > -0.015 && core_preserved;
+    let ok = mass_err < 1e-12
+        && max_val < 1.015
+        && min_val > -0.015
+        && core_preserved
+        && l1_err < 0.08;
     UseCaseResult::new(
         "P269",
         CAT23,
         "Jiang-Shu 5차 WENO5 + SSP-RK3 불연속 수증기 전선 1주기 이류 무진동(Non-Oscillatory) 및 질량 보존",
         ok,
-        format!("질량보존 오차={mass_err:.2e}, 범위=[{min_val:.4}, {max_val:.4}] (깁스 오버슈트 억제), 코어={:.3}", u1[25]),
+        format!("질량보존 오차={mass_err:.2e}, L1={l1_err:.4}, 범위=[{min_val:.4}, {max_val:.4}], 코어={:.3}", u1[25]),
     )
 }
 
@@ -113,9 +141,13 @@ fn p270_rusanov_shallow_water_dam_break_gravity_wave() -> UseCaseResult {
     let mass0: f64 = h0.iter().sum();
     let (h1, hu1) = rusanov_shallow_water_1d(&h0, &hu0, 1.0, 0.04, 45).unwrap();
     let mass_err = (h1.iter().sum::<f64>() - mass0).abs();
-    let max_mom = hu1.iter().copied().fold(0.0, f64::max);
+    let max_mom = max_nan(hu1.iter().copied());
     // Dam break propagates shock rightward (h1[32] > 1.2) and rarefaction leftward (h1[18] < 1.8) with positive u!
-    let ok = mass_err < 1e-12 && h1[30] > 1.3 && h1[18] < 1.8 && max_mom > 1.5;
+    let ok = mass_err < 1e-12
+        && h1.iter().all(|&h| (0.99..=2.01).contains(&h))
+        && h1[30] > 1.3
+        && h1[18] < 1.8
+        && max_mom > 1.5;
     UseCaseResult::new(
         "P270",
         CAT23,
@@ -138,11 +170,7 @@ fn p271_thomas_tridiagonal_implicit_pbl_profile() -> UseCaseResult {
             + if i + 1 < n { sup[i] * x_true[i + 1] } else { 0.0 };
     }
     let x = thomas_tridiagonal_solve(&sub, &diag, &sup, &rhs).unwrap();
-    let max_err = x
-        .iter()
-        .zip(x_true.iter())
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f64::max);
+    let max_err = max_nan(x.iter().zip(x_true.iter()).map(|(a, b)| (a - b).abs()));
     let ok = max_err < 1e-12;
     UseCaseResult::new(
         "P271",
@@ -211,11 +239,7 @@ fn p273_fft_spectral_poisson_vorticity_streamfunction_inversion() -> UseCaseResu
         })
         .collect();
     let psi_hat = fft_poisson_1d_periodic(&zeta, l).unwrap();
-    let max_err = psi_hat
-        .iter()
-        .zip(psi_true.iter())
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f64::max);
+    let max_err = max_nan(psi_hat.iter().zip(psi_true.iter()).map(|(a, b)| (a - b).abs()));
     let ok = max_err < 1e-13;
     UseCaseResult::new(
         "P273",
@@ -227,29 +251,50 @@ fn p273_fft_spectral_poisson_vorticity_streamfunction_inversion() -> UseCaseResu
 }
 
 fn p274_arakawa_jacobian_energy_enstrophy_dual_conservation() -> UseCaseResult {
-    let (nx, ny) = (12usize, 12usize);
+    let (nx, ny) = (48usize, 48usize);
+    let dx = 2.0 * PI / (nx as f64);
+    let dy = 2.0 * PI / (ny as f64);
     let mut psi = vec![0.0; nx * ny];
     let mut zeta = vec![0.0; nx * ny];
     for y in 0..ny {
         for x in 0..nx {
-            let fx = 2.0 * PI * (x as f64) / (nx as f64);
-            let fy = 2.0 * PI * (y as f64) / (ny as f64);
+            let fx = (x as f64) * dx;
+            let fy = (y as f64) * dy;
             psi[y * nx + x] = fx.sin() * (2.0 * fy).cos() + 0.6 * (2.0 * fx + fy).sin();
             zeta[y * nx + x] = -5.0 * fx.sin() * (2.0 * fy).cos() - 3.0 * (2.0 * fx + fy).sin()
                 + 0.4 * (3.0 * fx - fy).cos();
         }
     }
-    let jac = arakawa_jacobian_2d_periodic(nx, ny, &psi, &zeta, 1.0, 1.0).unwrap();
+    let jac = arakawa_jacobian_2d_periodic(nx, ny, &psi, &zeta, dx, dy).unwrap();
     let d_energy: f64 = psi.iter().zip(jac.iter()).map(|(p, j)| p * j).sum();
     let d_enstrophy: f64 = zeta.iter().zip(jac.iter()).map(|(z, j)| z * j).sum();
     let jac_rms = (jac.iter().map(|v| v * v).sum::<f64>() / ((nx * ny) as f64)).sqrt();
-    let ok = jac_rms > 0.1 && d_energy.abs() < 1e-12 && d_enstrophy.abs() < 1e-12;
+
+    // Analytical Jacobian J(psi, zeta) = psi_x zeta_y - psi_y zeta_x at interior point (ix=8, iy=4)
+    let (ix, iy) = (8usize, 4usize);
+    let (fx, fy) = ((ix as f64) * dx, (iy as f64) * dy);
+    let psi_x = fx.cos() * (2.0 * fy).cos() + 1.2 * (2.0 * fx + fy).cos();
+    let psi_y = -2.0 * fx.sin() * (2.0 * fy).sin() + 0.6 * (2.0 * fx + fy).cos();
+    let zeta_x = -5.0 * fx.cos() * (2.0 * fy).cos()
+        - 6.0 * (2.0 * fx + fy).cos()
+        - 1.2 * (3.0 * fx - fy).sin();
+    let zeta_y = 10.0 * fx.sin() * (2.0 * fy).sin() - 3.0 * (2.0 * fx + fy).cos()
+        + 0.4 * (3.0 * fx - fy).sin();
+    let j_exact = psi_x * zeta_y - psi_y * zeta_x;
+    let j_num = jac[iy * nx + ix];
+    let pt_err = (j_num - j_exact).abs();
+
+    let ok = jac_rms > 0.1
+        && j_num * j_exact > 0.0
+        && pt_err < 0.08
+        && d_energy.abs() < 1e-11
+        && d_enstrophy.abs() < 1e-11;
     UseCaseResult::new(
         "P274",
         CAT23,
         "Arakawa (1966) 2D 야코비안 J(ψ,ζ) 비선형 와도이류 이산 운동에너지·엔스트로피 동시 보존 증명",
         ok,
-        format!("|J|_rms={jac_rms:.3}, 에너지 변화율 ∑ψJ={d_energy:.2e}, 엔스트로피 변화율 ∑ζJ={d_enstrophy:.2e}"),
+        format!("|J|_rms={jac_rms:.3}, J_pt={j_num:.3}(해석해 {j_exact:.3}), ∑ψJ={d_energy:.2e}, ∑ζJ={d_enstrophy:.2e}"),
     )
 }
 
@@ -417,20 +462,27 @@ fn p279_svd_eof_pacific_enso_teleconnection_leading_mode() -> UseCaseResult {
 }
 
 fn p280_two_stream_cloud_radiative_transfer_energy_budget() -> UseCaseResult {
-    // Compare thin cirrus (tau=0.5) vs thick stratocumulus (tau=16.0) with conservative scattering (w0~1, g=0.85) + polluted absorbing cloud (w0=0.90)
+    // Compare thin cirrus (tau=0.5) vs thick stratocumulus (tau=16.0) with near-conservative (w0=0.9999),
+    // exact conservative scattering (w0=1.0), and polluted absorbing cloud (w0=0.90)
     let (r_thin, t_thin, a_thin) = two_stream_radiative_transfer(0.5, 0.9999, 0.85).unwrap();
-    let (r_thick, _t_thick, a_thick) = two_stream_radiative_transfer(16.0, 0.9999, 0.85).unwrap();
-    let (_r_abs, _t_abs, a_abs) = two_stream_radiative_transfer(16.0, 0.90, 0.85).unwrap();
+    let (r_thick, t_thick, a_thick) = two_stream_radiative_transfer(16.0, 0.9999, 0.85).unwrap();
+    let (r_abs, t_abs, a_abs) = two_stream_radiative_transfer(16.0, 0.90, 0.85).unwrap();
+    let (r_cons, t_cons, a_cons) = two_stream_radiative_transfer(16.0, 1.0, 0.85).unwrap();
 
-    let budget_ok = ((r_thin + t_thin + a_thin) - 1.0).abs() < 1e-12;
-    let physics_ok = r_thick > 0.55 && r_thin < 0.12 && t_thin > 0.85 && a_abs > 0.35 && a_thick < 0.01;
+    let budget_ok = ((r_thin + t_thin + a_thin) - 1.0).abs() < 1e-12
+        && ((r_thick + t_thick + a_thick) - 1.0).abs() < 1e-12
+        && ((r_abs + t_abs + a_abs) - 1.0).abs() < 1e-12
+        && ((r_cons + t_cons + a_cons) - 1.0).abs() < 1e-12
+        && a_cons == 0.0;
+    let physics_ok =
+        r_thick > 0.55 && r_thin < 0.12 && t_thin > 0.85 && a_abs > 0.35 && a_thick < 0.01;
     let ok = budget_ok && physics_ok;
     UseCaseResult::new(
         "P280",
         CAT23,
         "Eddington 2-류(Two-Stream) 구름 복사전달 권운·층적운·검댕흡수운 알베도 및 에너지 보존(R+T+A=1) 검증",
         ok,
-        format!("권운 R={r_thin:.3}/T={t_thin:.3}, 층적운 R={r_thick:.3}, 오염흡수운 A={a_abs:.3}, R+T+A=1({budget_ok})"),
+        format!("권운 R={r_thin:.3}/T={t_thin:.3}, 층적운 R={r_thick:.3}(보존 R={r_cons:.3}), 오염흡수운 A={a_abs:.3}, R+T+A=1({budget_ok})"),
     )
 }
 
@@ -601,9 +653,13 @@ fn p288_talagrand_rank_histogram_underdispersed_vs_calibrated() -> UseCaseResult
         calib_ens.push(c_mem);
     }
     let (bins_u, chi2_u) = talagrand_rank_histogram(&under_ens, &obs).unwrap();
-    let (_, chi2_c) = talagrand_rank_histogram(&calib_ens, &obs).unwrap();
+    let (bins_c, chi2_c) = talagrand_rank_histogram(&calib_ens, &obs).unwrap();
+    let counts_ok = bins_u.len() == m_ens + 1
+        && bins_u.iter().sum::<usize>() == n_cases
+        && bins_c.len() == m_ens + 1
+        && bins_c.iter().sum::<usize>() == n_cases;
     let u_shaped = bins_u[0] + bins_u[m_ens] > n_cases / 2;
-    let ok = u_shaped && chi2_u > 80.0 && chi2_c < 25.0;
+    let ok = counts_ok && u_shaped && chi2_u > 80.0 && chi2_c < 25.0;
     UseCaseResult::new(
         "P288",
         CAT23,
@@ -903,9 +959,12 @@ fn p297_fusion_flash_attention_slstm_and_2to4_sparse_hybrid() -> UseCaseResult {
     let slstm_out = slstm_stabilized_scan(&z_seq, &[40.0; 4], &[39.5; 4], &[1.5; 4]).unwrap();
 
     let proj_w = [0.9_f32, -0.1, 0.7, 0.2, -0.8, 0.6, 0.05, -0.15]; // 2 x 4
-    let pruned_mat = prune_2_to_4_structured_matrix(&proj_w, 2, 4, None).unwrap();
-    let zeroed = pruned_mat.iter().filter(|&&v| v == 0.0).count();
-    let ok = slstm_out.iter().all(|x| x.is_finite()) && zeroed == 4;
+    let w_pruned = prune_2_to_4_structured_matrix(&proj_w, 2, 4, None).unwrap();
+    let zeroed = w_pruned.iter().filter(|&&v| v == 0.0).count();
+    let (quads, rem) = w_pruned.as_chunks::<4>();
+    let per_quad_ok =
+        rem.is_empty() && quads.iter().all(|c| c.iter().filter(|&&v| v == 0.0).count() == 2);
+    let ok = slstm_out.iter().all(|x| x.is_finite()) && per_quad_ok && zeroed == 4;
     UseCaseResult::new(
         "P297",
         CAT24,
@@ -941,15 +1000,14 @@ fn p298_fusion_q_learning_typhoon_route_and_dlqr_drone_control() -> UseCaseResul
     )
     .unwrap();
     // Simulate drone tracking each Q-learning waypoint while LQR suppresses crosswind gusts
-    let mut max_residual_err = 0.0_f64;
-    for &(wr, wc) in &q_route.greedy_path {
+    let max_residual_err = max_nan(q_route.greedy_path.iter().map(|&(wr, wc)| {
         let mut s = [0.4 + 0.05 * ((wr + wc) as f64), -0.3];
         for _ in 0..80 {
             let u = -(lqr.k_gain[0] * s[0] + lqr.k_gain[1] * s[1]);
             s = [s[0] + 0.05 * s[1] + 0.00125 * u, 0.99 * s[1] + 0.05 * u];
         }
-        max_residual_err = max_residual_err.max(s[0].hypot(s[1]));
-    }
+        s[0].hypot(s[1])
+    }));
     let ok = q_route.greedy_path.last() == Some(&(3, 3))
         && q_route.greedy_path.iter().all(|p| !hazards.contains(p))
         && max_residual_err < 1e-3;
@@ -1010,7 +1068,7 @@ fn p300_metml_v07_grand_unified_300_problem_master_pipeline() -> UseCaseResult {
     let raw_sig: Vec<f64> = (0..16).map(|i| (2.0 * PI * (i as f64) / 16.0).sin()).collect();
     let (a4, d4) = dwt_db4_1d(&raw_sig).unwrap();
     let qc_sig = idwt_db4_1d(&a4, &d4).unwrap();
-    let qc_err = (qc_sig[3] - raw_sig[3]).abs();
+    let qc_err = max_nan(qc_sig.iter().zip(raw_sig.iter()).map(|(a, b)| (a - b).abs()));
 
     // Stage 2: Hungarian Sensor-Sector Assignment
     let (assign_cost, _) = hungarian_min_cost_assignment(
@@ -1040,6 +1098,14 @@ fn p300_metml_v07_grand_unified_300_problem_master_pipeline() -> UseCaseResult {
         &obs_win,
     )
     .unwrap();
+    let var4d_rmse = (var4d
+        .x0_analysis
+        .iter()
+        .zip(x_true.iter())
+        .map(|(a, b)| (a - b).powi(2))
+        .sum::<f64>()
+        / (x_true.len() as f64))
+        .sqrt();
 
     // Stage 4: 3D-SFNO + WENO5 Forecast & Stage 5: Sinkhorn OT + FSS + Conformal Bound
     let grid = LatLonGrid::gaussian(6, 12);
@@ -1111,11 +1177,13 @@ fn p300_metml_v07_grand_unified_300_problem_master_pipeline() -> UseCaseResult {
     let ok = qc_err < 1e-13
         && (assign_cost - 12.0).abs() < 1e-12
         && var4d.final_cost < var4d.initial_cost
+        && var4d_rmse < 0.15
         && sfno_rmse < 0.03
         && ot.marginal_error < 1e-7
         && fss > 0.85
         && q90 > 0.2
         && fa.len() == 8
+        && fa.iter().all(|v| v.is_finite())
         && lm_loss < 0.65
         && gen_ids.len() == 10
         && pruned == 2
@@ -1126,7 +1194,7 @@ fn p300_metml_v07_grand_unified_300_problem_master_pipeline() -> UseCaseResult {
         "MetML v0.7 300문제 그랜드 마스터 통합(Db4·Hungarian·ETKF-4DVar·3D-SFNO·WENO5·Sinkhorn·FlashAttn·MetLm·LQR)",
         ok,
         format!(
-            "4DVar({:.3})->3D-SFNO({sfno_rmse:.4})->FSS({fss:.2})->Conformal(±{q90:.2})->MetLm(loss={lm_loss:.2})->LQR(K0={:.2})",
+            "4DVar({:.3},rmse={var4d_rmse:.4})->3D-SFNO({sfno_rmse:.4})->FSS({fss:.2})->Conformal(±{q90:.2})->MetLm(loss={lm_loss:.2})->LQR(K0={:.2})",
             var4d.final_cost, lqr.k_gain[0]
         ),
     )

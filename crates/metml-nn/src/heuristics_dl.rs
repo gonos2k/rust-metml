@@ -209,50 +209,59 @@ pub fn filter_and_sample_logits(
         adj.fill(0.0);
     }
 
-    let rep = cfg.repetition_penalty.max(1.0);
+    let rep = if cfg.repetition_penalty.is_finite() {
+        cfg.repetition_penalty.max(1.0)
+    } else {
+        1.0
+    };
     if rep > 1.0 {
         // Keskar et al. (CTRL): penalize each distinct token in history at most ONCE
         let mut seen = vec![false; adj.len()];
         for &tok in history_tokens {
             if tok < adj.len() && !seen[tok] {
                 seen[tok] = true;
-                if adj[tok] > 0.0 {
-                    adj[tok] /= rep;
-                } else {
-                    adj[tok] *= rep;
+                if adj[tok].is_finite() {
+                    if adj[tok] > 0.0 {
+                        adj[tok] /= rep;
+                    } else if adj[tok] < 0.0 {
+                        adj[tok] *= rep;
+                    }
                 }
             }
         }
     }
 
-    let temp = cfg.temperature.max(1e-4);
-    let max_l = adj
-        .iter()
-        .copied()
-        .filter(|v| v.is_finite())
-        .fold(f32::NEG_INFINITY, f32::max);
-    let mut probs: Vec<f32> = if max_l == f32::NEG_INFINITY {
-        // Handle `+Inf` entries cleanly
-        let inf_count = adj.iter().filter(|&&v| v == f32::INFINITY).count().max(1);
+    let temp = if cfg.temperature.is_finite() {
+        cfg.temperature.max(1e-4)
+    } else {
+        1.0
+    };
+    let inf_count = adj.iter().filter(|&&v| v == f32::INFINITY).count();
+    let mut probs: Vec<f32> = if inf_count > 0 {
+        // +Inf logits strictly dominate all finite and -Inf logits
+        let share = 1.0 / (inf_count as f32);
         adj.iter()
-            .map(|&v| {
-                if v == f32::INFINITY {
-                    1.0 / (inf_count as f32)
-                } else {
-                    0.0
-                }
-            })
+            .map(|&v| if v == f32::INFINITY { share } else { 0.0 })
             .collect()
     } else {
-        adj.iter()
-            .map(|&l| {
-                if l == f32::INFINITY {
-                    1.0
-                } else {
-                    ((l - max_l) / temp).exp()
-                }
-            })
-            .collect()
+        let max_l = adj
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .fold(f32::NEG_INFINITY, f32::max);
+        if max_l == f32::NEG_INFINITY {
+            vec![1.0 / (adj.len() as f32); adj.len()]
+        } else {
+            adj.iter()
+                .map(|&l| {
+                    if l.is_finite() {
+                        ((l - max_l) / temp).exp()
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        }
     };
     let sum_p: f32 = probs.iter().sum();
     for p in &mut probs {
@@ -268,8 +277,17 @@ pub fn filter_and_sample_logits(
     } else {
         cfg.top_k.min(ranked.len())
     };
-    let min_p_thresh = cfg.min_p.clamp(0.0, 1.0) * p_max;
-    let top_p_thresh = cfg.top_p.clamp(1e-4, 1.0);
+    let min_p = if cfg.min_p.is_finite() {
+        cfg.min_p.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let min_p_thresh = min_p * p_max;
+    let top_p_thresh = if cfg.top_p.is_finite() {
+        cfg.top_p.clamp(1e-4, 1.0)
+    } else {
+        1.0
+    };
 
     let mut keep = vec![false; probs.len()];
     let mut cum_p = 0.0f32;
@@ -298,7 +316,11 @@ pub fn filter_and_sample_logits(
         *p /= kept_sum.max(1e-12);
     }
 
-    let target = uniform_u01.clamp(0.0, 0.999_999);
+    let target = if uniform_u01.is_finite() {
+        uniform_u01.clamp(0.0, 0.999_999)
+    } else {
+        0.0
+    };
     let mut cdf = 0.0f32;
     let mut chosen = ranked[0].0;
     for &(idx, _) in &ranked {
@@ -328,11 +350,16 @@ where
     F: FnMut(&[usize]) -> Vec<f64>,
 {
     let k = beam_width.max(1);
+    let alpha = if length_penalty_alpha.is_finite() {
+        length_penalty_alpha
+    } else {
+        0.0
+    };
     let mut beams: Vec<(Vec<usize>, f64, bool)> = vec![(prompt.to_vec(), 0.0, false)];
 
     let norm_score = |logp: f64, gen_len: usize| -> f64 {
-        let lp = ((5.0 + gen_len as f64) / 6.0).powf(length_penalty_alpha);
-        logp / lp
+        let lp = ((5.0 + gen_len as f64) / 6.0).powf(alpha);
+        logp / lp.max(1e-30)
     };
 
     for _ in 0..steps {
@@ -343,6 +370,10 @@ where
                 continue;
             }
             let lps = next_log_probs(seq);
+            if lps.is_empty() {
+                pool.push((seq.clone(), *logp, true));
+                continue;
+            }
             let mut top_toks: Vec<(usize, f64)> = lps.into_iter().enumerate().collect();
             top_toks.sort_by(|a, b| b.1.total_cmp(&a.1));
             for &(tok, lp) in top_toks.iter().take(k) {
@@ -351,6 +382,9 @@ where
                 let is_eos = eos_token == Some(tok);
                 pool.push((ns, *logp + lp, is_eos));
             }
+        }
+        if pool.is_empty() {
+            break;
         }
         pool.sort_by(|a, b| {
             let sa = norm_score(a.1, a.0.len().saturating_sub(prompt.len()));
@@ -451,7 +485,8 @@ pub fn hawq_mixed_precision_bit_allocation(
 ) -> (Vec<u8>, usize, f64) {
     let l = layer_params.len().min(layer_hessian_traces.len());
     let mut bits = vec![4u8; l];
-    let bytes_of = |n_params: usize, b: u8| -> usize { (n_params * (b as usize)).div_ceil(8) };
+    let bytes_of =
+        |n_params: usize, b: u8| -> usize { n_params.saturating_mul(b as usize).div_ceil(8) };
     let distortion_of = |idx: usize, b: u8| -> f64 {
         let noise_scale = match b {
             4 => 1.0 / 16.0,
@@ -461,7 +496,8 @@ pub fn hawq_mixed_precision_bit_allocation(
         layer_hessian_traces[idx].max(1e-9) * (layer_params[idx] as f64) * noise_scale
     };
 
-    let mut used_bytes: usize = (0..l).map(|i| bytes_of(layer_params[i], 4)).sum();
+    let mut used_bytes: usize =
+        (0..l).fold(0usize, |acc, i| acc.saturating_add(bytes_of(layer_params[i], 4)));
 
     // Greedy marginal distortion-reduction per extra byte upgrade (4 -> 8 -> 16)
     loop {
@@ -472,8 +508,9 @@ pub fn hawq_mixed_precision_bit_allocation(
                 8 => 16,
                 _ => continue,
             };
-            let extra_bytes = bytes_of(layer_params[i], next_b) - bytes_of(layer_params[i], bits[i]);
-            if used_bytes + extra_bytes > max_vram_bytes {
+            let extra_bytes =
+                bytes_of(layer_params[i], next_b).saturating_sub(bytes_of(layer_params[i], bits[i]));
+            if used_bytes.saturating_add(extra_bytes) > max_vram_bytes {
                 continue;
             }
             let gain = distortion_of(i, bits[i]) - distortion_of(i, next_b);
@@ -484,7 +521,7 @@ pub fn hawq_mixed_precision_bit_allocation(
         }
         if let Some((idx, nb, eb, _)) = best_upgrade {
             bits[idx] = nb;
-            used_bytes += eb;
+            used_bytes = used_bytes.saturating_add(eb);
         } else {
             break;
         }
@@ -530,8 +567,43 @@ pub fn early_exit_entropy_decision(
     max_entropy_nats: f32,
 ) -> (bool, f32, usize) {
     assert!(!logits.is_empty());
-    let max_l = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let exps: Vec<f32> = logits.iter().map(|&v| (v - max_l).exp()).collect();
+    let has_nan = logits.iter().any(|v| v.is_nan());
+    if has_nan {
+        let best_tok = logits
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| !v.is_nan())
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map_or(0, |(idx, _)| idx);
+        return (false, (logits.len() as f32).ln(), best_tok);
+    }
+
+    let inf_count = logits.iter().filter(|&&v| v == f32::INFINITY).count();
+    if inf_count > 0 {
+        let best_tok = logits
+            .iter()
+            .position(|&v| v == f32::INFINITY)
+            .unwrap_or(0);
+        let entropy = (inf_count as f32).ln();
+        let exit = max_entropy_nats.is_finite() && entropy <= max_entropy_nats;
+        return (exit, entropy, best_tok);
+    }
+
+    let max_l = logits
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(f32::NEG_INFINITY, f32::max);
+    if max_l == f32::NEG_INFINITY {
+        let entropy = (logits.len() as f32).ln();
+        let exit = max_entropy_nats.is_finite() && entropy <= max_entropy_nats;
+        return (exit, entropy, 0);
+    }
+
+    let exps: Vec<f32> = logits
+        .iter()
+        .map(|&v| if v.is_finite() { (v - max_l).exp() } else { 0.0 })
+        .collect();
     let sum_e: f32 = exps.iter().sum();
     let mut entropy = 0.0f32;
     let mut best_tok = 0usize;
@@ -546,7 +618,9 @@ pub fn early_exit_entropy_decision(
             best_tok = i;
         }
     }
-    (entropy <= max_entropy_nats, entropy, best_tok)
+    let entropy = entropy.max(0.0);
+    let should_exit = max_entropy_nats.is_finite() && entropy <= max_entropy_nats;
+    (should_exit, entropy, best_tok)
 }
 
 /// Mixture-of-Depths (MoD, Raposo et al.) dynamic token-routing heuristic:
@@ -554,7 +628,12 @@ pub fn early_exit_entropy_decision(
 /// routing remaining tokens through zero-FLOP residual bypass.
 pub fn mixture_of_depths_router(token_scores: &[f32], capacity_ratio: f32) -> Vec<bool> {
     let n = token_scores.len();
-    let k = ((n as f32) * capacity_ratio.clamp(0.0, 1.0)).ceil() as usize;
+    let cr = if capacity_ratio.is_finite() {
+        capacity_ratio.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let k = ((n as f32) * cr).ceil() as usize;
     let mut order: Vec<(usize, f32)> = token_scores.iter().copied().enumerate().collect();
     order.sort_by(|a, b| b.1.total_cmp(&a.1));
     let mut active = vec![false; n];
@@ -574,18 +653,28 @@ pub fn moe_capacity_factor_route(
     capacity_factor: f32,
 ) -> (Vec<Option<usize>>, usize) {
     let n_tok = top1_experts.len().min(router_probs.len());
-    let cap = (((n_tok as f32) / (n_experts.max(1) as f32)) * capacity_factor.max(0.1)).ceil()
-        as usize;
+    if n_experts == 0 {
+        return (vec![None; n_tok], n_tok);
+    }
+    if n_tok == 0 {
+        return (Vec::new(), 0);
+    }
+    let cf = if capacity_factor.is_finite() {
+        capacity_factor.max(0.0)
+    } else {
+        0.0
+    };
+    let cap = (((n_tok as f32) / (n_experts as f32)) * cf).ceil() as usize;
 
     let mut order: Vec<usize> = (0..n_tok).collect();
     order.sort_by(|&a, &b| router_probs[b].total_cmp(&router_probs[a]));
 
-    let mut load = vec![0usize; n_experts.max(1)];
+    let mut load = vec![0usize; n_experts];
     let mut assignment = vec![None; n_tok];
     let mut dropped = 0usize;
 
     for idx in order {
-        let e = top1_experts[idx] % n_experts.max(1);
+        let e = top1_experts[idx] % n_experts;
         if load[e] < cap {
             load[e] += 1;
             assignment[idx] = Some(e);
@@ -771,5 +860,37 @@ mod tests {
         let scores = [0.1f32, 9.5, 0.2, 0.1, 8.2, 0.05, 0.3, 0.4];
         let kept = h2o_kv_cache_evict(&scores, 4, 2);
         assert_eq!(kept, vec![1, 4, 6, 7]);
+    }
+
+    #[test]
+    fn adversarial_sampling_beam_early_exit_and_moe_guards() {
+        let (tok, probs) = filter_and_sample_logits(
+            &[0.0, f32::INFINITY, f32::NAN, 3.0],
+            &[0, 1, 2],
+            SamplingConfig {
+                temperature: f32::NAN,
+                top_k: 2,
+                top_p: f32::NAN,
+                min_p: f32::NAN,
+                repetition_penalty: f32::INFINITY,
+            },
+            0.5,
+        );
+        assert_eq!(tok, 1);
+        assert!(probs.iter().all(|p| p.is_finite()));
+
+        let (seq, score) = length_normalized_beam_decode(&[42], 3, 2, 0.6, None, |_| Vec::new());
+        assert_eq!(seq, vec![42]);
+        assert_eq!(score, 0.0);
+
+        let (exit_nan, ent_nan, _) = early_exit_entropy_decision(&[1.0, f32::NAN, 2.0], 0.5);
+        assert!(!exit_nan && ent_nan.is_finite());
+        let (exit_inf, ent_inf, best_inf) =
+            early_exit_entropy_decision(&[1.0, f32::INFINITY, 2.0], 0.1);
+        assert!(exit_inf && ent_inf == 0.0 && best_inf == 1);
+
+        let (routed, dropped) = moe_capacity_factor_route(&[0, 1, 2], &[0.8, 0.7, 0.6], 0, 1.25);
+        assert_eq!(routed, vec![None, None, None]);
+        assert_eq!(dropped, 3);
     }
 }

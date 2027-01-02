@@ -6,6 +6,7 @@
 
 pub mod io;
 pub mod linalg;
+pub mod scientific_computing;
 pub mod sparse;
 pub mod state;
 pub mod tensor;
@@ -19,6 +20,7 @@ pub use linalg::{
     qr_least_squares_f64, simplex_lp_maximize, svd_jacobi_f64, EigenOutcome, KrylovOutcome,
     LbfgsOutcome, LmOutcome, LpOutcome, LqrOutcome, QrOutcome, SvdOutcome,
 };
+pub use scientific_computing::*;
 pub use sparse::{CooMatrix, CsrMatrix};
 pub use state::{Finite, MaskSafe, Normalized, NumericState, Unchecked};
 pub use tensor::{checked_numel, compute_contiguous_strides, Tensor};

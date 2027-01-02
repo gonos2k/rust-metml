@@ -49,78 +49,142 @@ pub fn sinkhorn_optimal_transport(
 ) -> AxiomResult<SinkhornOutcome> {
     let n = a.len();
     let m = b.len();
-    if n == 0 || m == 0 || cost.len() != n * m || !eps.is_finite() || eps <= 0.0 {
+    if n == 0 || m == 0 || n.checked_mul(m) != Some(cost.len()) || !eps.is_finite() || eps <= 0.0 {
         return Err(inv_arg("sinkhorn_optimal_transport invalid dimensions or eps"));
     }
     ensure_finite(a, "sinkhorn a")?;
     ensure_finite(b, "sinkhorn b")?;
     ensure_finite(cost, "sinkhorn cost")?;
+    if a.iter().any(|&v| v < 0.0) || b.iter().any(|&v| v < 0.0) {
+        return Err(inv_arg(
+            "sinkhorn_optimal_transport requires non-negative marginals",
+        ));
+    }
     let sum_a: f64 = a.iter().sum();
     let sum_b: f64 = b.iter().sum();
-    if a.iter().any(|&v| v <= 0.0)
-        || b.iter().any(|&v| v <= 0.0)
-        || (sum_a - sum_b).abs() > 1e-6 * sum_a.max(1.0)
-    {
+    if !sum_a.is_finite() || !sum_b.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "sinkhorn marginal sum overflow".to_string(),
+        });
+    }
+    if sum_a <= 0.0 || sum_b <= 0.0 || (sum_a - sum_b).abs() > 1e-6 * sum_a.max(sum_b) {
         return Err(inv_arg(
-            "sinkhorn_optimal_transport requires strictly positive equal-mass marginals",
+            "sinkhorn_optimal_transport requires positive equal-mass marginals",
         ));
     }
 
-    let log_a: Vec<f64> = a.iter().map(|&v| v.ln()).collect();
-    let log_b: Vec<f64> = b.iter().map(|&v| v.ln()).collect();
+    let act_i: Vec<usize> = (0..n).filter(|&i| a[i] > 0.0).collect();
+    let act_j: Vec<usize> = (0..m).filter(|&j| b[j] > 0.0).collect();
+    let log_a: Vec<f64> = a
+        .iter()
+        .map(|&v| if v > 0.0 { v.ln() } else { f64::NEG_INFINITY })
+        .collect();
+    let log_b: Vec<f64> = b
+        .iter()
+        .map(|&v| if v > 0.0 { v.ln() } else { f64::NEG_INFINITY })
+        .collect();
     let mut f = vec![0.0_f64; n];
     let mut g = vec![0.0_f64; m];
 
     for _ in 0..max_iters.max(1) {
-        // f_i = eps * log_a[i] - eps * logsumexp_j((g_j - C_{ij}) / eps)
-        for i in 0..n {
-            let mut max_v = f64::NEG_INFINITY;
-            for j in 0..m {
-                let v = (g[j] - cost[i * m + j]) / eps;
-                if v > max_v {
-                    max_v = v;
+        // Shift (g_j - C_{ij}) by its finite row max BEFORE dividing by eps to prevent Inf - Inf = NaN.
+        for &i in &act_i {
+            let mut max_u = f64::NEG_INFINITY;
+            for &j in &act_j {
+                let u = g[j] - cost[i * m + j];
+                if !u.is_finite() {
+                    return Err(AxiomError::NonFiniteDetected {
+                        index: i * m + j,
+                        detail: "sinkhorn row dual difference overflow".to_string(),
+                    });
+                }
+                if u > max_u {
+                    max_u = u;
                 }
             }
-            let sum_exp: f64 = (0..m)
-                .map(|j| (((g[j] - cost[i * m + j]) / eps) - max_v).exp())
+            let sum_exp: f64 = act_j
+                .iter()
+                .map(|&j| (((g[j] - cost[i * m + j]) - max_u) / eps).exp())
                 .sum();
-            f[i] = eps * (log_a[i] - (max_v + sum_exp.ln()));
+            f[i] = -max_u + eps * (log_a[i] - sum_exp.ln());
+            if !f[i].is_finite() {
+                return Err(AxiomError::NonFiniteDetected {
+                    index: i,
+                    detail: "sinkhorn row potential overflow".to_string(),
+                });
+            }
         }
-        // g_j = eps * log_b[j] - eps * logsumexp_i((f_i - C_{ij}) / eps)
-        for j in 0..m {
-            let mut max_v = f64::NEG_INFINITY;
-            for i in 0..n {
-                let v = (f[i] - cost[i * m + j]) / eps;
-                if v > max_v {
-                    max_v = v;
+        // Shift (f_i - C_{ij}) by its finite col max BEFORE dividing by eps.
+        for &j in &act_j {
+            let mut max_u = f64::NEG_INFINITY;
+            for &i in &act_i {
+                let u = f[i] - cost[i * m + j];
+                if !u.is_finite() {
+                    return Err(AxiomError::NonFiniteDetected {
+                        index: i * m + j,
+                        detail: "sinkhorn col dual difference overflow".to_string(),
+                    });
+                }
+                if u > max_u {
+                    max_u = u;
                 }
             }
-            let sum_exp: f64 = (0..n)
-                .map(|i| (((f[i] - cost[i * m + j]) / eps) - max_v).exp())
+            let sum_exp: f64 = act_i
+                .iter()
+                .map(|&i| (((f[i] - cost[i * m + j]) - max_u) / eps).exp())
                 .sum();
-            g[j] = eps * (log_b[j] - (max_v + sum_exp.ln()));
+            g[j] = -max_u + eps * (log_b[j] - sum_exp.ln());
+            if !g[j].is_finite() {
+                return Err(AxiomError::NonFiniteDetected {
+                    index: j,
+                    detail: "sinkhorn col potential overflow".to_string(),
+                });
+            }
         }
     }
 
+    // Evaluate coupling on active support using the pre-eps-shifted log-domain expression
+    // equivalent to exp((f_i + g_j - C_{ij}) / eps) without (0.1 + 0.2 - 0.3) / eps overflow.
     let mut coupling = vec![0.0; n * m];
     let mut transport_cost = 0.0;
     let mut row_sums = vec![0.0; n];
     let mut col_sums = vec![0.0; m];
-    for i in 0..n {
-        for j in 0..m {
-            let pij = ((f[i] + g[j] - cost[i * m + j]) / eps).exp();
+    for &j in &act_j {
+        let mut max_u = f64::NEG_INFINITY;
+        for &i in &act_i {
+            let u = f[i] - cost[i * m + j];
+            if u > max_u {
+                max_u = u;
+            }
+        }
+        let ln_sum_exp = act_i
+            .iter()
+            .map(|&i| (((f[i] - cost[i * m + j]) - max_u) / eps).exp())
+            .sum::<f64>()
+            .ln();
+        for &i in &act_i {
+            let pij = (log_b[j] + ((f[i] - cost[i * m + j]) - max_u) / eps - ln_sum_exp).exp();
             coupling[i * m + j] = pij;
             transport_cost += pij * cost[i * m + j];
             row_sums[i] += pij;
             col_sums[j] += pij;
         }
     }
+    ensure_finite(&coupling, "sinkhorn coupling")?;
     let err_r: f64 = row_sums.iter().zip(a.iter()).map(|(x, y)| (x - y).abs()).sum();
     let err_c: f64 = col_sums.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).sum();
+    let marginal_error = err_r.max(err_c);
+    if !transport_cost.is_finite() || !marginal_error.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "sinkhorn transport_cost overflow".to_string(),
+        });
+    }
     Ok(SinkhornOutcome {
         coupling,
         transport_cost,
-        marginal_error: err_r.max(err_c),
+        marginal_error,
     })
 }
 
@@ -149,14 +213,16 @@ pub fn flash_attention_tiled_forward(
     v: &[f64],
 ) -> AxiomResult<Vec<f64>> {
     let (sq, skv, d) = (cfg.seq_q, cfg.seq_kv, cfg.head_dim);
+    let q_len = sq.checked_mul(d);
+    let kv_len = skv.checked_mul(d);
     if sq == 0
         || skv == 0
         || d == 0
         || cfg.block_r == 0
         || cfg.block_c == 0
-        || q.len() != sq * d
-        || k.len() != skv * d
-        || v.len() != skv * d
+        || q_len != Some(q.len())
+        || kv_len != Some(k.len())
+        || kv_len != Some(v.len())
     {
         return Err(inv_arg("flash_attention_tiled_forward invalid shapes"));
     }
@@ -165,7 +231,7 @@ pub fn flash_attention_tiled_forward(
     ensure_finite(v, "flash_attention v")?;
 
     let scale = 1.0 / (d as f64).sqrt();
-    let mut out = vec![0.0; sq * d];
+    let mut out = vec![0.0; q.len()];
 
     let mut q_start = 0usize;
     while q_start < sq {
@@ -194,12 +260,18 @@ pub fn flash_attention_tiled_forward(
                             .map(|(&a, &b)| a * b)
                             .sum();
                         let s = dot * scale;
+                        if !s.is_finite() {
+                            return Err(AxiomError::NonFiniteDetected {
+                                index: qi,
+                                detail: "flash_attention score overflow".to_string(),
+                            });
+                        }
                         *score_slot = s;
                         if s > m_ij {
                             m_ij = s;
                         }
                     }
-                    if !m_ij.is_finite() {
+                    if m_ij == f64::NEG_INFINITY {
                         continue;
                     }
                     let m_new = m_row[r].max(m_ij);
@@ -238,6 +310,7 @@ pub fn flash_attention_tiled_forward(
         }
         q_start += br;
     }
+    ensure_finite(&out, "flash_attention out")?;
     Ok(out)
 }
 
@@ -273,6 +346,12 @@ pub fn slstm_stabilized_scan(
 
     for t in 0..t_len {
         let m_next = (log_f_pre[t] + m).max(log_i_pre[t]);
+        if !m_next.is_finite() {
+            return Err(AxiomError::NonFiniteDetected {
+                index: t,
+                detail: "slstm stabilizer m_next overflow".to_string(),
+            });
+        }
         let i_tilde = (log_i_pre[t] - m_next).exp();
         let f_tilde = (log_f_pre[t] + m - m_next).exp();
         let z = z_pre[t].tanh();
@@ -282,6 +361,7 @@ pub fn slstm_stabilized_scan(
         m = m_next;
         h_out.push(o * (c / n.max(1e-12)));
     }
+    ensure_finite(&h_out, "slstm h_out")?;
     Ok(h_out)
 }
 
@@ -304,7 +384,9 @@ pub fn gae_advantages_and_returns(
         || values.len() != t_len
         || dones.len() != t_len
         || !bootstrap_value.is_finite()
+        || !gamma.is_finite()
         || !(0.0..=1.0).contains(&gamma)
+        || !gae_lambda.is_finite()
         || !(0.0..=1.0).contains(&gae_lambda)
     {
         return Err(inv_arg("gae_advantages_and_returns invalid inputs"));
@@ -325,7 +407,9 @@ pub fn gae_advantages_and_returns(
         gae = delta + gamma * gae_lambda * non_terminal * gae;
         adv[t] = gae;
     }
+    ensure_finite(&adv, "gae adv")?;
     let returns: Vec<f64> = adv.iter().zip(values.iter()).map(|(&a, &v)| a + v).collect();
+    ensure_finite(&returns, "gae returns")?;
     Ok((adv, returns))
 }
 
@@ -339,7 +423,12 @@ pub fn ppo_clipped_surrogate_loss(
     clip_eps: f64,
 ) -> AxiomResult<(f64, Vec<f64>)> {
     let n = logp_new.len();
-    if n == 0 || logp_old.len() != n || advantages.len() != n || clip_eps <= 0.0 {
+    if n == 0
+        || logp_old.len() != n
+        || advantages.len() != n
+        || !clip_eps.is_finite()
+        || clip_eps <= 0.0
+    {
         return Err(inv_arg("ppo_clipped_surrogate_loss invalid inputs"));
     }
     ensure_finite(logp_new, "ppo logp_new")?;
@@ -355,6 +444,12 @@ pub fn ppo_clipped_surrogate_loss(
         let clipped_r = ratio.clamp(1.0 - clip_eps, 1.0 + clip_eps);
         let surr1 = ratio * adv;
         let surr2 = clipped_r * adv;
+        if !ratio.is_finite() || !surr1.is_finite() || !surr2.is_finite() {
+            return Err(AxiomError::NonFiniteDetected {
+                index: i,
+                detail: "ppo_clipped_surrogate_loss surrogate overflow".to_string(),
+            });
+        }
         if surr1 <= surr2 {
             total_loss -= surr1 * inv_n;
             // Only propagate gradient if ratio is not actively clipped away from improvement
@@ -367,6 +462,13 @@ pub fn ppo_clipped_surrogate_loss(
             total_loss -= surr2 * inv_n;
         }
     }
+    if !total_loss.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "ppo_clipped_surrogate_loss non-finite loss".to_string(),
+        });
+    }
+    ensure_finite(&grad, "ppo grad")?;
     Ok((total_loss, grad))
 }
 
@@ -398,18 +500,30 @@ pub fn tabular_q_learning_grid(
         || cfg.cols == 0
         || cfg.goal.0 >= cfg.rows
         || cfg.goal.1 >= cfg.cols
+        || !cfg.alpha.is_finite()
         || !(0.0..=1.0).contains(&cfg.alpha)
+        || !cfg.gamma.is_finite()
         || !(0.0..=1.0).contains(&cfg.gamma)
     {
         return Err(inv_arg("tabular_q_learning_grid invalid config"));
     }
+    let Some(n_states) = cfg.rows.checked_mul(cfg.cols).filter(|&n| n <= 1_000_000) else {
+        return Err(inv_arg(
+            "tabular_q_learning_grid grid dimensions overflow or exceed 1_000_000 states",
+        ));
+    };
+    let Some(q_len) = n_states.checked_mul(4) else {
+        return Err(inv_arg("tabular_q_learning_grid q_table size overflow"));
+    };
 
-    let n_states = cfg.rows * cfg.cols;
     let mut is_hazard = vec![false; n_states];
     for &(hr, hc) in hazards {
-        if hr < cfg.rows && hc < cfg.cols {
-            is_hazard[hr * cfg.cols + hc] = true;
+        if hr >= cfg.rows || hc >= cfg.cols || (hr, hc) == (0, 0) || (hr, hc) == cfg.goal {
+            return Err(inv_arg(
+                "tabular_q_learning_grid hazard out of bounds or on start/goal",
+            ));
         }
+        is_hazard[hr * cfg.cols + hc] = true;
     }
 
     let step_env = |r: usize, c: usize, act: usize| -> (usize, usize, f64, bool) {
@@ -428,14 +542,17 @@ pub fn tabular_q_learning_grid(
         }
     };
 
-    let mut q = vec![0.0_f64; n_states * 4];
+    let mut q = vec![0.0_f64; q_len];
     let mut rng = Philox4x32::new(cfg.seed, 0x514C_524E);
-    let max_steps = cfg.rows * cfg.cols * 3;
+    let max_steps = n_states.saturating_mul(3);
 
     for ep in 0..cfg.episodes {
         let eps = (0.35 * (1.0 - (ep as f64) / (cfg.episodes.max(1) as f64))).max(0.05);
         let (mut r, mut c) = (0usize, 0usize);
         for _ in 0..max_steps {
+            if (r, c) == cfg.goal {
+                break;
+            }
             let s = r * cfg.cols + c;
             let rnd = rng.next_uniform_f32x4();
             let act = if (rnd[0] as f64) < eps {
@@ -464,7 +581,7 @@ pub fn tabular_q_learning_grid(
 
     let mut path = vec![(0usize, 0usize)];
     let (mut r, mut c) = (0usize, 0usize);
-    for _ in 0..(cfg.rows * cfg.cols * 2) {
+    for _ in 0..n_states.saturating_mul(2) {
         if (r, c) == cfg.goal {
             break;
         }
@@ -496,14 +613,24 @@ pub fn infonce_symmetric_loss_and_grad(
     z_b: &[f64],
     temperature: f64,
 ) -> AxiomResult<(f64, Vec<f64>)> {
-    if n_batch < 2 || d == 0 || z_a.len() != n_batch * d || z_b.len() != n_batch * d || temperature <= 0.0 {
+    let nd = n_batch.checked_mul(d);
+    let Some(nn) = n_batch.checked_mul(n_batch) else {
+        return Err(inv_arg("infonce_symmetric_loss_and_grad batch^2 overflow"));
+    };
+    if n_batch < 2
+        || d == 0
+        || nd != Some(z_a.len())
+        || nd != Some(z_b.len())
+        || !temperature.is_finite()
+        || temperature <= 0.0
+    {
         return Err(inv_arg("infonce_symmetric_loss_and_grad invalid inputs"));
     }
     ensure_finite(z_a, "infonce z_a")?;
     ensure_finite(z_b, "infonce z_b")?;
 
     let inv_tau = 1.0 / temperature;
-    let mut logits = vec![0.0; n_batch * n_batch];
+    let mut logits = vec![0.0; nn];
     for i in 0..n_batch {
         for j in 0..n_batch {
             let mut dot = 0.0;
@@ -513,9 +640,10 @@ pub fn infonce_symmetric_loss_and_grad(
             logits[i * n_batch + j] = dot * inv_tau;
         }
     }
+    ensure_finite(&logits, "infonce logits")?;
 
     // Row-wise P_{A->B} and Column-wise P_{B->A}
-    let mut p_row = vec![0.0; n_batch * n_batch];
+    let mut p_row = vec![0.0; nn];
     let mut loss_ab = 0.0;
     for i in 0..n_batch {
         let row = &logits[i * n_batch..(i + 1) * n_batch];
@@ -528,7 +656,7 @@ pub fn infonce_symmetric_loss_and_grad(
         }
     }
 
-    let mut p_col = vec![0.0; n_batch * n_batch];
+    let mut p_col = vec![0.0; nn];
     let mut loss_ba = 0.0;
     for j in 0..n_batch {
         let m = (0..n_batch)
@@ -545,17 +673,25 @@ pub fn infonce_symmetric_loss_and_grad(
     }
 
     let loss = 0.5 * (loss_ab + loss_ba) / (n_batch as f64);
+    if !loss.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "infonce non-finite loss".to_string(),
+        });
+    }
     let scale = 0.5 * inv_tau / (n_batch as f64);
-    let mut grad_za = vec![0.0; n_batch * d];
+    let mut grad_za = vec![0.0; z_a.len()];
     for i in 0..n_batch {
         for j in 0..n_batch {
             let diag = if i == j { 1.0 } else { 0.0 };
-            let d_logit = scale * ((p_row[i * n_batch + j] - diag) + (p_col[i * n_batch + j] - diag));
+            let d_logit =
+                scale * ((p_row[i * n_batch + j] - diag) + (p_col[i * n_batch + j] - diag));
             for k in 0..d {
                 grad_za[i * d + k] += d_logit * z_b[j * d + k];
             }
         }
     }
+    ensure_finite(&grad_za, "infonce grad_za")?;
     Ok((loss, grad_za))
 }
 
@@ -574,47 +710,80 @@ where
     if d == 0 || steps == 0 || !t0.is_finite() || !t1.is_finite() {
         return Err(inv_arg("neural_ode_rk4_integrate invalid inputs"));
     }
+    let dt = (t1 - t0) / (steps as f64);
+    if !dt.is_finite() {
+        return Err(inv_arg("neural_ode_rk4_integrate non-finite step size dt"));
+    }
     ensure_finite(y0, "neural_ode y0")?;
 
-    let dt = (t1 - t0) / (steps as f64);
     let mut y = y0.to_vec();
     let mut tmp = vec![0.0; d];
 
     for s in 0..steps {
         let t = t0 + (s as f64) * dt;
         let k1 = vector_field(t, &y);
+        if k1.len() != d {
+            return Err(inv_arg("neural_ode_rk4_integrate k1 dimension mismatch"));
+        }
+        ensure_finite(&k1, "neural_ode k1")?;
         for i in 0..d {
             tmp[i] = y[i] + 0.5 * dt * k1[i];
         }
+        ensure_finite(&tmp, "neural_ode stage1")?;
+
         let k2 = vector_field(t + 0.5 * dt, &tmp);
+        if k2.len() != d {
+            return Err(inv_arg("neural_ode_rk4_integrate k2 dimension mismatch"));
+        }
+        ensure_finite(&k2, "neural_ode k2")?;
         for i in 0..d {
             tmp[i] = y[i] + 0.5 * dt * k2[i];
         }
+        ensure_finite(&tmp, "neural_ode stage2")?;
+
         let k3 = vector_field(t + 0.5 * dt, &tmp);
+        if k3.len() != d {
+            return Err(inv_arg("neural_ode_rk4_integrate k3 dimension mismatch"));
+        }
+        ensure_finite(&k3, "neural_ode k3")?;
         for i in 0..d {
             tmp[i] = y[i] + dt * k3[i];
         }
+        ensure_finite(&tmp, "neural_ode stage3")?;
+
         let k4 = vector_field(t + dt, &tmp);
+        if k4.len() != d {
+            return Err(inv_arg("neural_ode_rk4_integrate k4 dimension mismatch"));
+        }
+        ensure_finite(&k4, "neural_ode k4")?;
         for i in 0..d {
             y[i] += (dt / 6.0) * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
         }
+        ensure_finite(&y, "neural_ode y")?;
     }
     Ok(y)
 }
 
-/// Exact Game-Theoretic Shapley Feature Attribution over $2^d$ coalitions (`d <= 14`),
+/// Exact Game-Theoretic Shapley Feature Attribution over $2^d$ coalitions (`d <= 16`),
 /// satisfying exact efficiency $\sum_{i=0}^{d-1} \phi_i = v(N) - v(\emptyset)$.
 pub fn exact_shapley_values<F>(n_features: usize, mut coalition_val: F) -> AxiomResult<Vec<f64>>
 where
     F: FnMut(u32) -> f64,
 {
-    if n_features == 0 || n_features > 14 {
-        return Err(inv_arg("exact_shapley_values requires 1 <= n_features <= 14"));
+    if n_features == 0 || n_features > 16 {
+        return Err(inv_arg("exact_shapley_values requires 1 <= n_features <= 16"));
     }
     let n_masks = 1usize << n_features;
     let mut vals = vec![0.0; n_masks];
     for (m, slot) in vals.iter_mut().enumerate() {
-        *slot = coalition_val(m as u32);
+        let v = coalition_val(m as u32);
+        if !v.is_finite() {
+            return Err(AxiomError::NonFiniteDetected {
+                index: m,
+                detail: "exact_shapley_values coalition_val non-finite".to_string(),
+            });
+        }
+        *slot = v;
     }
 
     let mut fact = vec![1.0_f64; n_features + 1];
@@ -636,6 +805,7 @@ where
         }
         *phi_slot = acc;
     }
+    ensure_finite(&phi, "exact_shapley_values phi")?;
     Ok(phi)
 }
 
@@ -657,28 +827,59 @@ where
     ensure_finite(x0, "integrated_gradients x0")?;
     ensure_finite(x, "integrated_gradients x")?;
 
-    let (fx0, _) = f_and_grad(x0);
-    let (fx, _) = f_and_grad(x);
+    let (fx0, g0) = f_and_grad(x0);
+    let (fx, gx) = f_and_grad(x);
+    if g0.len() != d || gx.len() != d {
+        return Err(inv_arg("integrated_gradients endpoint gradient length mismatch"));
+    }
+    if !fx0.is_finite() || !fx.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "integrated_gradients non-finite endpoint function value".to_string(),
+        });
+    }
+    ensure_finite(&g0, "integrated_gradients g0")?;
+    ensure_finite(&gx, "integrated_gradients gx")?;
+
     let mut avg_grad = vec![0.0; d];
     let mut interp = vec![0.0; d];
+    let inv_m = 1.0 / (steps as f64);
 
     for k in 0..steps {
         let alpha = ((k as f64) + 0.5) / (steps as f64);
         for i in 0..d {
-            interp[i] = x0[i] + alpha * (x[i] - x0[i]);
+            interp[i] = (1.0 - alpha) * x0[i] + alpha * x[i];
         }
         let (_, g) = f_and_grad(&interp);
+        if g.len() != d {
+            return Err(inv_arg("integrated_gradients gradient length mismatch"));
+        }
+        ensure_finite(&g, "integrated_gradients grad")?;
         for i in 0..d {
-            avg_grad[i] += g[i];
+            avg_grad[i] += g[i] * inv_m;
         }
     }
+    ensure_finite(&avg_grad, "integrated_gradients avg_grad")?;
 
-    let inv_m = 1.0 / (steps as f64);
     let attr: Vec<f64> = (0..d)
-        .map(|i| (x[i] - x0[i]) * avg_grad[i] * inv_m)
+        .map(|i| {
+            let diff = x[i] - x0[i];
+            if diff.is_finite() {
+                diff * avg_grad[i]
+            } else {
+                x[i] * avg_grad[i] - x0[i] * avg_grad[i]
+            }
+        })
         .collect();
+    ensure_finite(&attr, "integrated_gradients attr")?;
     let sum_attr: f64 = attr.iter().sum();
     let defect = (sum_attr - (fx - fx0)).abs();
+    if !defect.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "integrated_gradients completeness defect overflow".to_string(),
+        });
+    }
     Ok((attr, defect))
 }
 
@@ -701,11 +902,16 @@ pub fn dp_sgd_clipped_noisy_step(
 ) -> AxiomResult<f64> {
     let d = params.len();
     let b = per_sample_grads.len();
+    let noise_std = cfg.noise_multiplier * cfg.max_grad_norm;
     if d == 0
         || b == 0
+        || !cfg.lr.is_finite()
         || cfg.lr <= 0.0
+        || !cfg.max_grad_norm.is_finite()
         || cfg.max_grad_norm <= 0.0
+        || !cfg.noise_multiplier.is_finite()
         || cfg.noise_multiplier < 0.0
+        || !noise_std.is_finite()
         || per_sample_grads.iter().any(|g| g.len() != d)
     {
         return Err(inv_arg("dp_sgd_clipped_noisy_step invalid inputs"));
@@ -716,26 +922,42 @@ pub fn dp_sgd_clipped_noisy_step(
     let mut clipped_count = 0usize;
     for g in per_sample_grads {
         ensure_finite(g, "dp_sgd sample_grad")?;
-        let nrm: f64 = g.iter().map(|&v| v * v).sum::<f64>().sqrt();
-        let scale = if nrm > cfg.max_grad_norm {
+        let max_abs = g.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()));
+        if max_abs == 0.0 {
+            continue;
+        }
+        let unit_nrm = g
+            .iter()
+            .map(|&v| {
+                let u = v / max_abs;
+                u * u
+            })
+            .sum::<f64>()
+            .sqrt();
+        let thresh = cfg.max_grad_norm / unit_nrm;
+        if max_abs > thresh {
             clipped_count += 1;
-            cfg.max_grad_norm / nrm
+            for i in 0..d {
+                clipped_sum[i] += (g[i] / max_abs) * thresh;
+            }
         } else {
-            1.0
-        };
-        for i in 0..d {
-            clipped_sum[i] += g[i] * scale;
+            for i in 0..d {
+                clipped_sum[i] += g[i];
+            }
         }
     }
+    ensure_finite(&clipped_sum, "dp_sgd clipped_sum")?;
 
     let mut rng = Philox4x32::new(cfg.seed, 0x4450_5347);
-    let noise_std = cfg.noise_multiplier * cfg.max_grad_norm;
     let inv_b = 1.0 / (b as f64);
+    let mut next_params = Vec::with_capacity(d);
     for i in 0..d {
         let z = rng.next_normal_f32x4()[0] as f64;
         let noisy_avg = (clipped_sum[i] + noise_std * z) * inv_b;
-        params[i] -= cfg.lr * noisy_avg;
+        next_params.push(params[i] - cfg.lr * noisy_avg);
     }
+    ensure_finite(&next_params, "dp_sgd next_params")?;
+    params.copy_from_slice(&next_params);
     Ok((clipped_count as f64) / (b as f64))
 }
 
@@ -815,5 +1037,160 @@ mod tests {
         .unwrap();
         assert!((phi.iter().sum::<f64>() - 10.0).abs() < 1e-12);
         assert!(phi[2].abs() < 1e-12);
+    }
+
+    #[test]
+    fn adversarial_frontier_v7_hardening_guards() {
+        // [II-C01] PPO NaN/Inf clip_eps and overflow advantages
+        assert!(ppo_clipped_surrogate_loss(&[-0.5], &[-0.6], &[1.0], f64::NAN).is_err());
+        assert!(ppo_clipped_surrogate_loss(&[-0.5], &[-0.6], &[1.0], f64::INFINITY).is_err());
+        assert!(matches!(
+            ppo_clipped_surrogate_loss(&[20.0], &[0.0], &[1e308], 0.2),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
+
+        // [II-C03] Neural ODE & Integrated Gradients short/empty closure returns & non-finite values
+        assert!(neural_ode_rk4_integrate(&[1.0, 2.0], 0.0, 1.0, 4, |_, _| Vec::new()).is_err());
+        assert!(matches!(
+            neural_ode_rk4_integrate(&[1.0], 0.0, 1.0, 2, |_, _| vec![f64::NAN]),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
+        assert!(integrated_gradients(&[0.0, 0.0], &[1.0, 1.0], 4, |_| (0.0, Vec::new())).is_err());
+        assert!(matches!(
+            integrated_gradients(&[0.0], &[1.0], 4, |_| (f64::NAN, vec![1.0])),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
+        // Overflow-safe convex interpolation on [-1e308, 1e308]
+        let (ig_attr, ig_def) =
+            integrated_gradients(&[-1e300], &[1e300], 4, |z| (0.5 * z[0], vec![0.5])).unwrap();
+        assert!((ig_attr[0] - 1e300).abs() <= 1e288 && ig_def <= 1e288);
+
+        // [II-C04] DP-SGD NaN hyperparams and 1e200 huge finite gradient clipping to max_grad_norm
+        let mut p = vec![10.0_f64];
+        assert!(dp_sgd_clipped_noisy_step(
+            DpSgdConfig {
+                lr: 1.0,
+                max_grad_norm: f64::NAN,
+                noise_multiplier: 0.0,
+                seed: 1,
+            },
+            &mut p,
+            &[vec![1.0]],
+        )
+        .is_err());
+        let frac = dp_sgd_clipped_noisy_step(
+            DpSgdConfig {
+                lr: 1.0,
+                max_grad_norm: 2.5,
+                noise_multiplier: 0.0,
+                seed: 1,
+            },
+            &mut p,
+            &[vec![1e200]],
+        )
+        .unwrap();
+        assert!((frac - 1.0).abs() < 1e-12);
+        assert!(
+            (p[0] - 7.5).abs() < 1e-12,
+            "1e200 grad must clip to 2.5 instead of 0.0, got p={}",
+            p[0]
+        );
+
+        // [II-C05] Tabular Q-Learning 1<<32 overflow & hazard on start/goal/out-of-bounds & goal==(0,0)
+        assert!(tabular_q_learning_grid(
+            QGridConfig {
+                rows: 1usize << 32,
+                cols: 1usize << 32,
+                goal: (0, 0),
+                episodes: 1,
+                alpha: 0.1,
+                gamma: 0.9,
+                seed: 7,
+            },
+            &[],
+        )
+        .is_err());
+        assert!(tabular_q_learning_grid(
+            QGridConfig {
+                rows: 3,
+                cols: 3,
+                goal: (2, 2),
+                episodes: 5,
+                alpha: 0.2,
+                gamma: 0.9,
+                seed: 7,
+            },
+            &[(2, 2)],
+        )
+        .is_err());
+        let trivial_q = tabular_q_learning_grid(
+            QGridConfig {
+                rows: 2,
+                cols: 2,
+                goal: (0, 0),
+                episodes: 5,
+                alpha: 0.2,
+                gamma: 0.9,
+                seed: 7,
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(trivial_q.greedy_path, vec![(0, 0)]);
+
+        // [II-H04] Sinkhorn tiny eps = 1e-308 and zero-support marginals [0.0, 0.5, 0.5]
+        let ot_tiny = sinkhorn_optimal_transport(
+            &[0.5, 0.5],
+            &[0.5, 0.5],
+            &[0.1, 4.0, 4.0, 0.3],
+            1e-308,
+            20,
+        )
+        .unwrap();
+        assert!(ot_tiny.coupling.iter().all(|v| v.is_finite()));
+        assert!(ot_tiny.marginal_error < 1e-9);
+
+        let ot_zero = sinkhorn_optimal_transport(
+            &[0.0, 0.5, 0.5],
+            &[0.5, 0.0, 0.5],
+            &[1.0, 2.0, 3.0, 0.0, 5.0, 2.0, 2.0, 4.0, 0.0],
+            0.1,
+            80,
+        )
+        .unwrap();
+        assert!(ot_zero.coupling.iter().all(|v| v.is_finite()));
+        assert_eq!(ot_zero.coupling[0], 0.0);
+        assert_eq!(ot_zero.coupling[1], 0.0);
+        assert_eq!(ot_zero.coupling[2], 0.0);
+        assert!(ot_zero.marginal_error < 1e-7);
+
+        // [II-H07] FlashAttention 1e200 score overflow -> NonFiniteDetected
+        assert!(matches!(
+            flash_attention_tiled_forward(
+                FlashAttnConfig {
+                    seq_q: 2,
+                    seq_kv: 2,
+                    head_dim: 2,
+                    block_r: 1,
+                    block_c: 1,
+                    causal: false,
+                },
+                &[1e200, 1e200, 1.0, 1.0],
+                &[1e200, 1e200, 1.0, 1.0],
+                &[1.0, 2.0, 3.0, 4.0],
+            ),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
+
+        // [II-H05] sLSTM 1e308 + 1e308 stabilizer overflow, InfoNCE NaN temp, Shapley NaN
+        assert!(matches!(
+            slstm_stabilized_scan(&[0.1, 0.2], &[0.0, 0.0], &[1e308, 1e308], &[1.0, 1.0]),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
+        assert!(infonce_symmetric_loss_and_grad(2, 2, &[1.0; 4], &[1.0; 4], f64::NAN).is_err());
+        assert!(matches!(
+            exact_shapley_values(2, |m| if m == 3 { f64::NAN } else { 1.0 }),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
     }
 }

@@ -34,7 +34,7 @@ jobs:
       - name: 3. Workspace Debug Unit, Overflow & Adversarial Tests
         run: cargo test --workspace --locked
 
-      - name: 4. Workspace Release Unit, Physics & 300-Problem Tests
+      - name: 4. Workspace Release Unit, Physics & 400-Problem Tests
         run: cargo test --workspace --release --locked
 
       - name: 5. Build C99 FFI Shared Library (libmetml_ffi.so)
@@ -59,7 +59,7 @@ jobs:
             -o target/release/test_kim_bridge
           ./target/release/test_kim_bridge
 
-      - name: 9. End-to-End CLI Showcase & 300-Problem Use-Case Suite
+      - name: 9. End-to-End CLI Showcase & 400-Problem Use-Case Suite
         run: |
           cargo run --release --locked -p metml-cli
           cargo run --release --locked -p metml-cli -- --cases

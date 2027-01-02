@@ -26,16 +26,16 @@ pub fn clip_grad_norm(grads: &mut [&mut [f32]], max_norm: f32) -> f32 {
             sq += (v as f64) * (v as f64);
         }
     }
-    let norm = sq.sqrt() as f32;
-    if max_norm > 0.0 && norm > max_norm && norm.is_finite() {
-        let scale = max_norm / norm;
+    let norm64 = sq.sqrt();
+    if max_norm.is_finite() && max_norm > 0.0 && norm64 > (max_norm as f64) {
+        let scale = (max_norm as f64) / norm64;
         for g in grads.iter_mut() {
             for v in g.iter_mut() {
-                *v *= scale;
+                *v = ((*v as f64) * scale) as f32;
             }
         }
     }
-    norm
+    norm64.min(f32::MAX as f64) as f32
 }
 
 /// Decoupled AdamW optimizer.
@@ -309,13 +309,18 @@ pub fn grpo_step(
     let std_r = var_r.sqrt().max(1e-6);
     let advantages: Vec<f32> = rewards.iter().map(|&r| (r - mean_r) / std_r).collect();
 
+    let eps = if cfg.clip_eps.is_finite() {
+        cfg.clip_eps.max(0.0)
+    } else {
+        0.0
+    };
     let mut loss_acc = 0.0f32;
     let mut kl_acc = 0.0f32;
     let mut clipped = 0usize;
 
     for i in 0..rewards.len() {
         let ratio = (policy_logprobs[i] - old_logprobs[i]).clamp(-20.0, 20.0).exp();
-        let clipped_ratio = ratio.clamp(1.0 - cfg.clip_eps, 1.0 + cfg.clip_eps);
+        let clipped_ratio = ratio.clamp(1.0 - eps, 1.0 + eps);
         if (ratio - clipped_ratio).abs() > 1e-7 {
             clipped += 1;
         }
@@ -378,5 +383,37 @@ mod tests {
         assert!(res.loss.is_finite());
         assert!(res.mean_kl >= 0.0);
         assert!(res.advantages[0] > 0.0 && res.advantages[1] < 0.0);
+    }
+
+    #[test]
+    fn adversarial_clip_grad_norm_f32_overflow_and_grpo_nan_clip_eps() {
+        // [II-M04] L2 norm of [3e38_f32; 20] is ~1.34e39 > f32::MAX, must still clip to max_norm = 1.0
+        let mut g_huge = [3e38_f32; 20];
+        let pre_norm = clip_grad_norm(&mut [&mut g_huge[..]], 1.0);
+        assert!(pre_norm.is_finite() && pre_norm > 1.0);
+        let post_norm = g_huge
+            .iter()
+            .map(|&v| (v as f64) * (v as f64))
+            .sum::<f64>()
+            .sqrt();
+        assert!(
+            (post_norm - 1.0).abs() < 1e-5,
+            "post-clip norm must be ~1.0, got {post_norm}"
+        );
+
+        // [II-C05] grpo_step must never panic on NaN, negative, or Infinite clip_eps
+        for bad_eps in [f32::NAN, -0.25, f32::INFINITY] {
+            let out = grpo_step(
+                &[-0.8, -1.4],
+                &[-1.0, -1.2],
+                &[-0.9, -1.3],
+                &[1.0, 0.0],
+                GrpoConfig {
+                    clip_eps: bad_eps,
+                    kl_beta: 0.04,
+                },
+            );
+            assert!(out.loss.is_finite());
+        }
     }
 }

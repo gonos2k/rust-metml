@@ -14,10 +14,12 @@
 pub mod classical_ml;
 pub mod frontier;
 pub mod frontier_v7;
+pub mod frontier_v8;
 pub mod heuristics_dl;
 pub mod kv_cache;
 pub mod llm;
 pub mod optim;
+pub mod probabilistic_causal;
 pub mod quant;
 pub mod rope;
 pub mod tokenizer;
@@ -41,6 +43,7 @@ pub use frontier_v7::{
     slstm_stabilized_scan, tabular_q_learning_grid, DpSgdConfig, FlashAttnConfig, QGridConfig,
     QGridOutcome, SinkhornOutcome,
 };
+pub use frontier_v8::*;
 pub use heuristics_dl::{
     adaptive_speculative_draft_len_heuristic, early_exit_entropy_decision,
     filter_and_sample_logits, h2o_kv_cache_evict, hawq_mixed_precision_bit_allocation,
@@ -54,6 +57,7 @@ pub use llm::{AxiomLm, AxiomLmConfig, MetLm, MetLmConfig};
 pub use optim::{
     clip_grad_norm, cosine_lr, grpo_step, AdamW, GrpoConfig, GrpoOutcome, LoRAAdapter, Muon,
 };
+pub use probabilistic_causal::*;
 pub use quant::{QuantScheme, QuantizedLinear};
 pub use rope::{RopeConfig, RopeTable};
 pub use tokenizer::BpeTokenizer;

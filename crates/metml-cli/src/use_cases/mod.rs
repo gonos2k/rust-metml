@@ -1,17 +1,22 @@
-//! 300 Executable & Self-Verifying Use-Case Problems (`P001`..=`P300`) spanning 24 domains:
+//! 400 Executable & Self-Verifying Use-Case Problems (`P001`..=`P400`) spanning 30 domains:
 //! - Atmospheric Science, PBL/Severe/Aviation/Fire, Typhoons/Climate/Hydrology, NWP Grids/SHT/KIM,
 //!   High-Order PDEs (`WENO5`, `Rusanov SWE`, `Crank-Nicolson`, `FFT Poisson`, `Arakawa`),
 //!   Data Assimilation (`OI`, `3D-Var`, `4D-Var Adjoint`, `EnKF`, `ETKF`), Lyapunov/EOF,
-//!   Ocean Gyres/Waves, Köhler Cloud Activation, Spatial `FSS`, & AI-Weather (`SFNO`)
+//!   Ocean Gyres/Waves/Cabbeling, Köhler & Kessler Microphysics, Weather Radar & Satellite OEM,
+//!   Atmospheric Photochemistry (`Chapman`, `Leighton`, `Pasquill-Gifford`), Land/Cryosphere/Climate (`Penman-Monteith`,
+//!   `Green-Ampt`, `Muskingum`, `Stefan Sea-Ice`, `Budyko-Sellers EBM`), Spatial `FSS`, & AI-Weather (`SFNO`, `FNO`, `PINN`)
 //! - 106-bit Numerics, AVX-512F HAL, Typestate/Sparse Tensors, SSA Multi-Target Compiler & Roofline Autotuning,
-//!   Canonical CS/Graph/Signal (`FFT`, `Haar`/`Db4` Wavelets, `Dijkstra`, `Bellman-Ford`, `Floyd-Warshall`,
-//!   `Kruskal MST`, `Dinic Max-Flow`, `Hungarian`, `Tarjan SCC`, `Kahn`, `Knapsack DP`, `DTW`, `KMP`, `Huffman`, `CMS`),
-//!   Numerical Linear Algebra & Optimal Control (`LU`, `Cholesky`, `Householder QR`, `Jacobi Eigen`/`SVD`, `CG`/`PCG`/`GMRES`,
-//!   `Multigrid`, `L-BFGS`, `Levenberg-Marquardt`, `FISTA`/`ADMM LASSO`, `Simplex LP`, `Discrete LQR`),
-//!   Statistical/Bayesian ML (`K-Means++`, `Spectral`, `DBSCAN`, `GMM-EM`, `HMM Viterbi`, `RBF SVM SMO`, `KRR`, `GBDT`,
-//!   `RTS Smoother`, `Particle Filter SMC`, `HMC`, `PageRank`, `Conformal`),
-//!   and Frontier DL/RL/XAI (`Sinkhorn OT`, `FlashAttention-2`, `sLSTM`, `GAE`/`PPO`/`Q-Learning`, `InfoNCE`,
-//!   `Neural ODE`, `Shapley`, `Integrated Gradients`, `DP-SGD`, `MLA`, `MoE`, `Mamba-2`, `Titans`, `DiT`, `MetLm`).
+//!   Canonical CS/Graph/Signal/Geometry/Crypto (`FFT`, `Haar`/`Db4`, `Dijkstra`, `Bellman-Ford`, `Floyd-Warshall`,
+//!   `Kruskal`, `Dinic`, `Hungarian`, `Tarjan`, `Kahn`, `Knapsack`, `DTW`, `KMP`, `Huffman`, `CMS`,
+//!   `Convex Hull`, `Sutherland-Hodgman`, `KD-Tree`, `Fenwick`/`Segment Tree`, `Suffix Array`/`BWT`, `Bloom`/`HLL`,
+//!   `CRC-32`, `Hamming(8,4) SECDED`, `SHA-256`/`HMAC`, `Miller-Rabin`, `Shamir GF(p)`),
+//!   Numerical Linear Algebra, Spectral/FEM & Optimal Control (`LU`, `Cholesky`, `QR`, `Jacobi`/`Lanczos`, `Padé exp(A)`,
+//!   `CG`/`PCG`/`GMRES`, `Multigrid`, `1D FEM`, `Chebyshev Spectral`, `Gauss-Kronrod`, `Splines`, `Brent`/`Broyden`,
+//!   `Backward Euler`, `Dormand-Prince RK45`, `Symplectic Verlet`, `Box/AL-QP`, `NMF`, `L-BFGS`, `LM`, `FISTA`/`ADMM`, `Simplex`, `LQR`),
+//!   Statistical/Bayesian/Causal ML (`K-Means++`, `Spectral`, `DBSCAN`, `GMM-EM`, `HMM`, `RBF SVM`, `KRR`, `GBDT`,
+//!   `Exact GPR`, `UCB1`/`Thompson`/`LinUCB`, `Huber`, `RANSAC`, `CQR`, `LDA`/`KDE`, `iForest`/`LOF`, `Pearl Backdoor`, `Granger`, `Kaplan-Meier`, `Kriging`),
+//!   and Frontier DL/RL/XAI (`Sinkhorn OT`, `FlashAttention-2`, `sLSTM`, `Mamba-2 SSD`, `Aux-Free MoE`, `Flow Matching`, `Consistency`,
+//!   `FNO`, `PINN`, `MPNN`, `GAE`/`PPO`/`Q-Learning`/`Twin-Q`, `InfoNCE`, `DPO`, `Lion`/`SAM`, `TIES`, `AWQ`, `Matryoshka`, `Bonawitz SecAgg`, `MetLm`).
 
 pub mod algo_atmos_master;
 pub mod algo_cs_linalg;
@@ -24,6 +29,9 @@ pub mod dl_systems;
 pub mod frontier_dl;
 pub mod frontier_heuristics;
 pub mod meta_compiler_heuristics;
+pub mod v8_causal_frontier;
+pub mod v8_earth_master;
+pub mod v8_geom_scicomp;
 
 use std::time::Instant;
 
@@ -55,9 +63,9 @@ impl UseCaseResult {
     }
 }
 
-/// Execute all 300 problems (`P001`..=`P300`) in deterministic sequential order.
-pub fn run_all_300_use_cases() -> Vec<UseCaseResult> {
-    let mut all = Vec::with_capacity(300);
+/// Execute all 400 problems (`P001`..=`P400`) in deterministic sequential order.
+pub fn run_all_400_use_cases() -> Vec<UseCaseResult> {
+    let mut all = Vec::with_capacity(400);
     all.extend(atmos_a::run_p001_to_p025());
     all.extend(atmos_b::run_p026_to_p055());
     all.extend(dl_systems::run_p056_to_p078());
@@ -69,14 +77,17 @@ pub fn run_all_300_use_cases() -> Vec<UseCaseResult> {
     all.extend(algo_cs_linalg::run_p201_to_p235());
     all.extend(algo_ml_frontier::run_p236_to_p268());
     all.extend(algo_atmos_master::run_p269_to_p300());
+    all.extend(v8_geom_scicomp::run_p301_to_p335());
+    all.extend(v8_causal_frontier::run_p336_to_p368());
+    all.extend(v8_earth_master::run_p369_to_p400());
     all
 }
 
-/// Execute and print the 300-problem suite (optionally filtered by substring on ID/category/title).
+/// Execute and print the 400-problem suite (optionally filtered by substring on ID/category/title).
 /// Returns `true` if all matching problems passed and at least one matched.
 pub fn print_use_case_suite(filter: Option<&str>, verbose_rows: bool) -> bool {
     let t0 = Instant::now();
-    let all = run_all_300_use_cases();
+    let all = run_all_400_use_cases();
     let needle = filter.map(|s| s.to_lowercase());
     let matched: Vec<&UseCaseResult> = all
         .iter()
@@ -93,7 +104,7 @@ pub fn print_use_case_suite(filter: Option<&str>, verbose_rows: bool) -> bool {
 
     println!("==========================================================================");
     println!(
-        "  rust-metml 300-Problem Use-Case Suite (All Algorithms, Atmos & DL)"
+        "  rust-metml 400-Problem Use-Case Suite (All Algorithms, Earth & DL)"
     );
     println!("==========================================================================");
 
@@ -127,7 +138,7 @@ pub fn print_use_case_suite(filter: Option<&str>, verbose_rows: bool) -> bool {
 
     let passed_count = matched.iter().filter(|r| r.passed).count();
     println!(
-        "  Summary      : {}/{} PASSED in {:.1} ms (run with `--cases` for all 300 detailed rows)",
+        "  Summary      : {}/{} PASSED in {:.1} ms (run with `--cases` for all 400 detailed rows)",
         passed_count,
         matched.len(),
         elapsed_ms
@@ -136,31 +147,31 @@ pub fn print_use_case_suite(filter: Option<&str>, verbose_rows: bool) -> bool {
     !matched.is_empty() && passed_count == matched.len()
 }
 
-/// Export all 300 live-verified use cases into a structured Markdown reference catalog.
+/// Export all 400 live-verified use cases into a structured Markdown reference catalog.
 pub fn export_use_cases_markdown(path: &std::path::Path) -> std::io::Result<bool> {
-    let results = run_all_300_use_cases();
-    let all_ok = results.len() == 300 && results.iter().all(|r| r.passed);
-    let mut md = String::with_capacity(96 * 1024);
+    let results = run_all_400_use_cases();
+    let all_ok = results.len() == 400 && results.iter().all(|r| r.passed);
+    let mut md = String::with_capacity(128 * 1024);
 
-    md.push_str("# `rust-metml` (MetML v0.7.0) — 전 분야 알고리즘 총동원 · 대기/해양과학 · 딥러닝 300대 활용 사례집 (`P001`–`P300`)\n\n");
-    md.push_str("본 문서는 **`rust-metml` (외부 `crates.io` 의존성 0개 순수 Rust 프레임워크, 전 크레이트 `metml-*` 통합)** 의 10개 크레이트 전 계층과 컴퓨터과학·수치선형대수·볼록최적화·최적제어·신호처리·통계기계학습·베이지안 추론·최적수송·강화학습·프론티어 딥러닝·고차 대기/해양 수치해석의 알려진 핵심 알고리즘들을 총동원하여 실시간 실행 및 수치 검증된 **300개 문제(`P001`–`P300`, 24개 도메인)** 의 카탈로그입니다.\n\n");
-    md.push_str("- **대기/해양/지구시스템 과학 · 고차 수치해석 · 자료동화 · AI 기상예보 (`P001`–`P055`, `P101`–`P160`, `P269`–`P288`, 총 135문제)**: 대기열역학, 20m RK2 CAPE/CIN, 경계층(Monin-Obukhov), 슈퍼셀(Bunkers/SRH/STP), 태풍(Holland/Emanuel/Dvorak), **Jiang-Shu 5차 WENO5 충격파 이류**, **Rusanov 천수방정식**, **Thomas/Crank-Nicolson 암시적 확산**, **FFT 포아송 역산**, **Arakawa 에너지·엔스트로피 보존 야코비안**, **Lorenz-96 강제약 4D-Var(정확 RK4 수반모델)**, **Hunt ETKF**, **Benettin 최대 리아푸노프 지수($\\lambda_1 \\approx 0.906$)**, **SVD EOF 원격상관**, **Eddington 2-류 복사전달**, **준지균 오메가/Eliassen-Palm 플럭스**, **Stommel 서안경계류/중력파 분산/Pierson-Moskowitz 파랑 스펙트럼**, **Köhler 구름응결핵 활성화**, **공간 FSS & Talagrand 순위 히스토그램**, 다층 비선형 $SO(3)$/`GELU` `SfnoForecaster`/`MultiChannelSfno`, NetCDF-3(`UNLIMITED`) & WMO FM-92 GRIB2.\n");
-    md.push_str("- **CS 알고리즘 · 수치선형대수 · 최적제어 · 통계/베이지안 ML · 프론티어 DL/RL/XAI · 마스터 융합 (`P056`–`P100`, `P161`–`P268`, `P289`–`P300`, 총 165문제)**: **FFT/Welch PSD/Haar·Db4 웨이블릿**, **Dijkstra/Bellman-Ford/Floyd-Warshall/Kruskal MST/Dinic Max-Flow/Hungarian/Tarjan SCC/Kahn/0-1 Knapsack/DTW/Levenshtein/KMP/Huffman/Count-Min Sketch/Vitter 샘플링**, **LU/Cholesky/Householder QR/Jacobi 고유값·SVD/의사역행렬/희소 CG·PCG·GMRES/기하 멀티그리드/L-BFGS/Levenberg-Marquardt/FISTA·ADMM LASSO/Simplex LP/이산 LQR 리카티 제어**, **K-Means++/스펙트럼 군집/DBSCAN/GMM-EM/HMM Viterbi/RBF SVM SMO/KRR/GBDT/RTS 스무더/입자필터 SMC/HMC/PageRank/Split Conformal/PAVA/Platt**, **Sinkhorn 최적수송/FlashAttention-2/xLSTM `sLSTM`/GAE·PPO·Q-Learning/InfoNCE/Neural ODE/Shapley/Integrated Gradients/DP-SGD/FedProx/SGDR/Focal/KD**, 그리고 `MetLm` 및 **`P300` 그랜드 마스터 파이프라인**.\n\n");
+    md.push_str("# `rust-metml` (MetML v0.8.0) — 전 분야 알고리즘 총동원 · 지구시스템/대기/해양과학 · 프론티어 AI 400대 활용 사례집 (`P001`–`P400`)\n\n");
+    md.push_str("본 문서는 **`rust-metml` (외부 `crates.io` 의존성 0개 순수 Rust 프레임워크, 전 크레이트 `metml-*` 통합 및 54건 적대적 하드닝 완료)** 의 10개 크레이트 전 계층과 컴퓨터과학·계산기하·암호무결성·수치선형대수·유한요소/스펙트럼 수치해석·최적제어·신호처리·통계/베이지안/인과 기계학습·밴딧·프론티어 딥러닝·기상레이더/위성복사/대기화학/수문/빙권/대기-해양 과학의 핵심 알고리즘들을 총동원하여 실시간 실행 및 수치 검증된 **400개 문제(`P001`–`P400`, 30개 도메인)** 의 카탈로그입니다.\n\n");
+    md.push_str("- **대기/해양/지구시스템 과학 · 원격탐사 · 대기화학 · 수문/빙권 · 고차 수치해석 · 자료동화 (`P001`–`P055`, `P101`–`P160`, `P269`–`P288`, `P369`–`P388`, 총 155문제)**: 대기열역학, 20m RK2 CAPE/CIN, 경계층(Monin-Obukhov), 슈퍼셀(Bunkers/SRH/STP), 태풍(Holland/Emanuel/Dvorak), **이중편파 기상레이더($Z_H, Z_{DR}, K_{DP}$)/도플러 나이퀴스트 언래핑**, **Planck 복사역산/분리창 SST/Rodgers 최적추정(OEM)**, **Chapman 성층권 오존층/Leighton $\\text{NO}_x\\text{–O}_3$ 암시적 광화학/Pasquill-Gifford 대기확산**, **Kessler 온난우 미세물리**, **Penman-Monteith 증발산/Green-Ampt 침투/Muskingum 홍수추적/Stefan 해빙 성장**, **UNESCO 해수 상태방정식(Cabbeling)/Munk 서안경계류/Budyko-Sellers 에너지균형 기후쌍안정**, **WENO5/Rusanov 천수방정식/Crank-Nicolson/FFT 포아송/Arakawa 야코비안**, **Lorenz-96 4D-Var/ETKF**, 다층 비선형 $SO(3)$ `SfnoForecaster`/`MultiChannelSfno`, NetCDF-3 & WMO FM-92 GRIB2.\n");
+    md.push_str("- **CS/기하/암호 · 고급 수치해석/유한요소/스펙트럼 · 통계/베이지안/인과 ML · 프론티어 DL/RL/XAI · 마스터 초융합 (`P056`–`P100`, `P161`–`P268`, `P289`–`P368`, `P389`–`P400`, 총 245문제)**: **볼록껍질/Sutherland-Hodgman 클리핑/KD-Tree/Voronoi/Fenwick·Segment Tree/접미사배열·BWT/Bloom·HyperLogLog/CRC-32·Hamming(8,4) SECDED/SHA-256·HMAC/Miller-Rabin·Shamir 비밀분산**, **Lanczos/Padé $\\exp(A)$/1D FEM/Chebyshev 스펙트럼 콜로케이션/적응형 Gauss-Kronrod/3차 스플라인/Savitzky-Golay/Brent·Broyden/암시적 Backward-Euler/Dormand-Prince RK45/심플렉틱 Verlet/Box·AL-QP/NMF**, **정확 가우시안 프로세스(GPR)/UCB1·Thompson·LinUCB 밴딧/Huber IRLS·로지스틱 Newton·RANSAC/분위수 CQR/LDA·KDE/iForest·LOF/Pearl 백도어 인과추론·Granger 인과/Kaplan-Meier·보통 크리깅**, **Mamba-2(SSD) 이중성/무보조손실 MoE/조건부 플로우 매칭·일관성 증류/1D FNO·PINN·MPNN/DPO/Lion·SAM/Twin-Q/TIES 병합/AWQ INT4/Matryoshka/Bonawitz 연합 보안집계**, `MetLm` 및 **`P400` 그랜드 마스터 파이프라인**.\n\n");
 
     md.push_str("## 실행 및 필터링 방법\n\n");
     md.push_str("```bash\n");
-    md.push_str("# 300개 전체 활용 사례 상세 실행 및 검증\n");
+    md.push_str("# 400개 전체 활용 사례 상세 실행 및 검증\n");
     md.push_str("cargo run --release -p metml-cli -- --cases\n\n");
-    md.push_str("# 알고리즘 또는 도메인 키워드별 필터링 실행 (예: WENO5, 4D-Var, Sinkhorn, FlashAttention, LQR, P300)\n");
-    md.push_str("cargo run --release -p metml-cli -- --cases WENO5\n");
-    md.push_str("cargo run --release -p metml-cli -- --cases 4D-Var\n");
-    md.push_str("cargo run --release -p metml-cli -- --cases FlashAttention\n");
-    md.push_str("cargo run --release -p metml-cli -- --cases P300\n\n");
-    md.push_str("# 단위 테스트 게이트로 300문제 전수 검증 (디버그 & 릴리스)\n");
+    md.push_str("# 알고리즘 또는 도메인 키워드별 필터링 실행 (예: Mamba-2, PINN, Rodgers, Shamir, Kriging, P400)\n");
+    md.push_str("cargo run --release -p metml-cli -- --cases Mamba-2\n");
+    md.push_str("cargo run --release -p metml-cli -- --cases Rodgers\n");
+    md.push_str("cargo run --release -p metml-cli -- --cases Shamir\n");
+    md.push_str("cargo run --release -p metml-cli -- --cases P400\n\n");
+    md.push_str("# 단위 테스트 게이트로 400문제 전수 검증 (디버그 & 릴리스)\n");
     md.push_str("cargo test -p metml-cli && cargo test --release -p metml-cli\n");
     md.push_str("```\n\n");
 
-    md.push_str("## 분야별 구성 요약 (24개 도메인, 총 300문제)\n\n");
+    md.push_str("## 분야별 구성 요약 (30개 도메인, 총 400문제)\n\n");
     md.push_str("| 도메인 카테고리 | 문제 범위 | 문항 수 | 핵심 사용 크레이트 및 알고리즘 |\n");
     md.push_str("| :--- | :---: | :---: | :--- |\n");
     md.push_str("| **1. 대기열역학·구름물리** | `P001`–`P010` | 10 | `metml-weather::thermo` (20m RK2 CAPE/CIN, LCL, 습구온도, Kessler, Planck) |\n");
@@ -186,7 +197,13 @@ pub fn export_use_cases_markdown(path: &std::path::Path) -> std::io::Result<bool
     md.push_str("| **21. 통계기계학습·베이지안추론·확률그래프모델** | `P236`–`P252` | 17 | `metml-nn::classical_ml` (K-Means++, Spectral, DBSCAN, GMM-EM, HMM Viterbi, RBF SVM SMO, KRR, GBDT, RTS Smoother, SMC Particle, HMC, PageRank, Conformal, PAVA, Platt) |\n");
     md.push_str("| **22. 최적수송·플래시어텐션·강화학습·설명가능AI** | `P253`–`P268` | 16 | `metml-nn::frontier_v7` (Sinkhorn OT, FlashAttention-2, `sLSTM`, GAE/PPO/Q-Learning, InfoNCE, Neural ODE, Shapley, Integrated Gradients, DP-SGD, FedProx, SGDR, Focal, KD) |\n");
     md.push_str("| **23. 고차수치해석·4D-Var·해양파랑·구름에어로졸** | `P269`–`P288` | 20 | `metml-weather::advanced_atmos` (WENO5, Rusanov SWE, Thomas/Crank-Nicolson, FFT Poisson, Arakawa, Lorenz-96 4D-Var, ETKF, Lyapunov, EOF, 2-Stream, QG/EP, Stommel/Waves, Köhler, FSS) |\n");
-    md.push_str("| **24. 전지구 알고리즘 총동원 융합·마스터 파이프라인** | `P289`–`P300` | 12 | 다중 알고리즘 융합 12선 및 `P300` **MetML v0.7 300문제 그랜드 마스터 파이프라인** |\n");
+    md.push_str("| **24. 전지구 알고리즘 총동원 융합·마스터 파이프라인** | `P289`–`P300` | 12 | 다중 알고리즘 융합 12선 및 `P300` 300문제 마스터 파이프라인 |\n");
+    md.push_str("| **25. 계산기하·공간인덱싱·부호이론·암호무결성** | `P301`–`P318` | 18 | `metml-core::geom_crypto` (볼록껍질, 클리핑, RDP, KD-Tree, Voronoi, Fenwick/Segment, SA/BWT, Bloom/HLL, CRC-32, Hamming(8,4), SHA-256/HMAC, Miller-Rabin, Shamir) |\n");
+    md.push_str("| **26. 고수준수치해석·체비쇼프스펙트럼·유한요소·비선형해법** | `P319`–`P335` | 17 | `metml-tensor::scientific_computing` (Lanczos, Padé $\\exp(A)$, 1D FEM, Chebyshev BVP, Gauss-Kronrod, 스플라인, Savitzky-Golay, Brent/Broyden, Backward-Euler, RK45, Verlet, QP, NMF) |\n");
+    md.push_str("| **27. 인과추론·밴딧·가우시안프로세스·분위수컨포멀·생존분석** | `P336`–`P352` | 17 | `metml-nn::probabilistic_causal` (Exact GPR, UCB1/Thompson/LinUCB, Huber IRLS, 로지스틱 Newton, RANSAC, Pinball/CQR, LDA/KDE, iForest/LOF, Pearl 백도어/Granger, Kaplan-Meier, 크리깅) |\n");
+    md.push_str("| **28. Mamba-2(SSD)·MoE무보조라우팅·플로우매칭·PINN·연합보안집계** | `P353`–`P368` | 16 | `metml-nn::frontier_v8` (Mamba-2 SSD, 무보조 MoE, CFM/일관성 증류, 1D FNO, PINN, MPNN, DPO, Lion/SAM, Twin-Q, TIES 병합, AWQ INT4, Matryoshka, Bonawitz SecAgg) |\n");
+    md.push_str("| **29. 기상레이더·위성복사전달·대기화학·수문빙권·생물기상** | `P369`–`P388` | 20 | `metml-weather::earth_system` (이중편파 레이더, 도플러 언래핑, Planck/SST, Rodgers OEM, Chapman/Leighton/Plume, Kessler, Penman-Monteith/Green-Ampt/Muskingum, 적설/해빙, UNESCO/Munk, Budyko-Sellers) |\n");
+    md.push_str("| **30. 지구시스템 초융합·보안원격탐사·400문제 그랜드 마스터** | `P389`–`P400` | 12 | 지구시스템-암호-인과-물리AI 초융합 12선 및 `P400` **MetML v0.8 400문제 그랜드 마스터 파이프라인** |\n");
 
     let mut current_cat = "";
     for r in &results {
@@ -205,7 +222,7 @@ pub fn export_use_cases_markdown(path: &std::path::Path) -> std::io::Result<bool
     }
 
     md.push_str("\n---\n\n");
-    md.push_str("소스 구현 위치: [`crates/metml-cli/src/use_cases/`](../crates/metml-cli/src/use_cases/), [`crates/metml-core/src/algorithms.rs`](../crates/metml-core/src/algorithms.rs), [`crates/metml-tensor/src/linalg.rs`](../crates/metml-tensor/src/linalg.rs), [`crates/metml-nn/src/classical_ml.rs`](../crates/metml-nn/src/classical_ml.rs), [`crates/metml-nn/src/frontier_v7.rs`](../crates/metml-nn/src/frontier_v7.rs), [`crates/metml-weather/src/advanced_atmos.rs`](../crates/metml-weather/src/advanced_atmos.rs)\n");
+    md.push_str("소스 구현 위치: [`crates/metml-cli/src/use_cases/`](../crates/metml-cli/src/use_cases/), [`crates/metml-core/src/geom_crypto.rs`](../crates/metml-core/src/geom_crypto.rs), [`crates/metml-tensor/src/scientific_computing.rs`](../crates/metml-tensor/src/scientific_computing.rs), [`crates/metml-nn/src/probabilistic_causal.rs`](../crates/metml-nn/src/probabilistic_causal.rs), [`crates/metml-nn/src/frontier_v8.rs`](../crates/metml-nn/src/frontier_v8.rs), [`crates/metml-weather/src/earth_system.rs`](../crates/metml-weather/src/earth_system.rs)\n");
 
     std::fs::write(path, md)?;
     Ok(all_ok)
@@ -216,9 +233,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_300_use_cases_have_sequential_ids_and_pass() {
-        let results = run_all_300_use_cases();
-        assert_eq!(results.len(), 300, "expected exactly 300 use-case problems");
+    fn all_400_use_cases_have_sequential_ids_and_pass() {
+        let results = run_all_400_use_cases();
+        assert_eq!(results.len(), 400, "expected exactly 400 use-case problems");
         for (idx, res) in results.iter().enumerate() {
             let expected_id = format!("P{:03}", idx + 1);
             assert_eq!(res.id, expected_id, "out-of-order problem ID at index {idx}");
