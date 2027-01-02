@@ -180,10 +180,11 @@ pub fn budyko_ice_albedo_hysteresis(solar_mult: f64) -> (f64, f64) {
     (solve_from(295.0), solve_from(235.0))
 }
 
-/// Non-parametric Mann-Kendall monotonic trend $Z$-statistic and Sen's median slope estimator
-/// for hydro-climatic time series (robust against outliers).
+/// Non-parametric Mann-Kendall monotonic trend $Z$-statistic (with Kendall 1975 tie-group variance correction)
+/// and Sen's median slope estimator for hydro-climatic time series (robust against outliers).
 pub fn mann_kendall_and_sens_slope(series: &[f64]) -> (f64, f64) {
-    let n = series.len();
+    let clean: Vec<f64> = series.iter().copied().filter(|v| v.is_finite()).collect();
+    let n = clean.len();
     if n < 3 {
         return (0.0, 0.0);
     }
@@ -191,7 +192,7 @@ pub fn mann_kendall_and_sens_slope(series: &[f64]) -> (f64, f64) {
     let mut slopes = Vec::with_capacity(n * (n - 1) / 2);
     for i in 0..n {
         for j in (i + 1)..n {
-            let diff = series[j] - series[i];
+            let diff = clean[j] - clean[i];
             if diff > 1e-12 {
                 s_stat += 1;
             } else if diff < -1e-12 {
@@ -200,8 +201,29 @@ pub fn mann_kendall_and_sens_slope(series: &[f64]) -> (f64, f64) {
             slopes.push(diff / ((j - i) as f64));
         }
     }
+
+    // Count tied groups within `1e-12` tolerance for Kendall tie-variance correction
+    let mut sorted_vals = clean;
+    sorted_vals.sort_by(|a, b| a.total_cmp(b));
+    let mut tie_term = 0.0f64;
+    let mut idx = 0usize;
+    while idx < n {
+        let mut run = 1usize;
+        while idx + run < n && (sorted_vals[idx + run] - sorted_vals[idx]).abs() <= 1e-12 {
+            run += 1;
+        }
+        if run > 1 {
+            let tf = run as f64;
+            tie_term += tf * (tf - 1.0) * (2.0 * tf + 5.0);
+        }
+        idx += run;
+    }
+
     let nf = n as f64;
-    let var_s = (nf * (nf - 1.0) * (2.0 * nf + 5.0)) / 18.0;
+    let var_s = ((nf * (nf - 1.0) * (2.0 * nf + 5.0)) - tie_term) / 18.0;
+    if var_s <= 1e-15 {
+        return (0.0, 0.0);
+    }
     let z = if s_stat > 0 {
         ((s_stat as f64) - 1.0) / var_s.sqrt()
     } else if s_stat < 0 {

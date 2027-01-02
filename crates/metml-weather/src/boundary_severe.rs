@@ -83,8 +83,70 @@ pub fn bulk_aerodynamic_fluxes_wm2(
     (h, le, bowen)
 }
 
-/// Bunkers right-moving supercell storm motion heuristic $\mathbf{V}_{\text{RM}}$ (m/s)
-/// and 0–3 km Storm-Relative Helicity $\text{SRH}_{0-3\text{km}}$ ($\text{m}^2/\text{s}^2$).
+fn interp_uv_agl(z_agl: &[f64], u_ms: &[f64], v_ms: &[f64], z_q: f64) -> (f64, f64) {
+    let n = z_agl.len();
+    if z_q <= z_agl[0] {
+        return (u_ms[0], v_ms[0]);
+    }
+    if z_q >= z_agl[n - 1] {
+        return (u_ms[n - 1], v_ms[n - 1]);
+    }
+    let hi = z_agl.partition_point(|&z| z < z_q).clamp(1, n - 1);
+    let lo = hi - 1;
+    let dz = (z_agl[hi] - z_agl[lo]).max(1e-9);
+    let t = ((z_q - z_agl[lo]) / dz).clamp(0.0, 1.0);
+    (
+        u_ms[lo] + t * (u_ms[hi] - u_ms[lo]),
+        v_ms[lo] + t * (v_ms[hi] - v_ms[lo]),
+    )
+}
+
+fn layer_mean_uv_agl(
+    z_agl: &[f64],
+    u_ms: &[f64],
+    v_ms: &[f64],
+    z_bot: f64,
+    z_top: f64,
+) -> (f64, f64) {
+    let top = z_top.min(*z_agl.last().unwrap_or(&0.0));
+    if top <= z_bot + 1e-6 {
+        return interp_uv_agl(z_agl, u_ms, v_ms, z_bot);
+    }
+    let mut knots = vec![z_bot, top];
+    for &z in z_agl {
+        if z > z_bot + 1e-6 && z < top - 1e-6 {
+            knots.push(z);
+        }
+    }
+    knots.sort_by(|a, b| a.total_cmp(b));
+    let mut int_u = 0.0;
+    let mut int_v = 0.0;
+    let mut total_dz = 0.0;
+    for seg in knots.windows(2) {
+        let (za, zb) = (seg[0], seg[1]);
+        let dz = zb - za;
+        if dz <= 0.0 {
+            continue;
+        }
+        let (ua, va) = interp_uv_agl(z_agl, u_ms, v_ms, za);
+        let (ub, vb) = interp_uv_agl(z_agl, u_ms, v_ms, zb);
+        int_u += 0.5 * (ua + ub) * dz;
+        int_v += 0.5 * (va + vb) * dz;
+        total_dz += dz;
+    }
+    if total_dz <= 1e-9 {
+        interp_uv_agl(z_agl, u_ms, v_ms, 0.5 * (z_bot + top))
+    } else {
+        (int_u / total_dz, int_v / total_dz)
+    }
+}
+
+/// Bunkers (2000) right-moving supercell storm motion heuristic $\mathbf{V}_{\text{RM}}$ (m/s)
+/// and 0–3 km AGL Storm-Relative Helicity $\text{SRH}_{0-3\text{km}}$ ($\text{m}^2/\text{s}^2$).
+///
+/// Converts input heights `z_m` to Above-Ground-Level (`z - z[0]`), integrates height-weighted
+/// trapezoidal `0–6 km` mean wind and `0–500 m` vs `5.5–6.0 km` bulk wind shear, and integrates
+/// SRH up to exact `3000 m` AGL with linear boundary interpolation.
 pub fn bunkers_storm_motion_and_srh(
     z_m: &[f64],
     u_ms: &[f64],
@@ -92,60 +154,45 @@ pub fn bunkers_storm_motion_and_srh(
 ) -> ((f64, f64), f64) {
     let n = z_m.len().min(u_ms.len()).min(v_ms.len());
     assert!(n >= 2);
-    // Pressure-unweighted 0-6 km mean wind + 0-500m vs 5.5-6km shear vector orthogonal deviation (7.5 m/s)
-    let mut sum_u = 0.0;
-    let mut sum_v = 0.0;
-    let mut cnt = 0.0f64;
-    let mut u_low = 0.0f64;
-    let mut v_low = 0.0f64;
-    let mut cnt_low = 0.0f64;
-    let mut u_high = 0.0f64;
-    let mut v_high = 0.0f64;
-    let mut cnt_high = 0.0f64;
+    let z0 = z_m[0];
+    let z_agl: Vec<f64> = z_m[..n].iter().map(|&z| (z - z0).max(0.0)).collect();
+    let u = &u_ms[..n];
+    let v = &v_ms[..n];
 
-    for i in 0..n {
-        if z_m[i] <= 6000.0 {
-            sum_u += u_ms[i];
-            sum_v += v_ms[i];
-            cnt += 1.0;
-        }
-        if z_m[i] <= 500.0 {
-            u_low += u_ms[i];
-            v_low += v_ms[i];
-            cnt_low += 1.0;
-        }
-        if (5000.0..=6500.0).contains(&z_m[i]) {
-            u_high += u_ms[i];
-            v_high += v_ms[i];
-            cnt_high += 1.0;
-        }
-    }
-    let u_mean = sum_u / cnt.max(1.0);
-    let v_mean = sum_v / cnt.max(1.0);
-    let du = (u_high / cnt_high.max(1.0)) - (u_low / cnt_low.max(1.0));
-    let dv = (v_high / cnt_high.max(1.0)) - (v_low / cnt_low.max(1.0));
+    let (u_mean, v_mean) = layer_mean_uv_agl(&z_agl, u, v, 0.0, 6000.0);
+    let (u_low, v_low) = layer_mean_uv_agl(&z_agl, u, v, 0.0, 500.0);
+    let top_cap = z_agl[n - 1].min(6000.0);
+    let high_bot = (top_cap - 500.0).max(0.0);
+    let (u_high, v_high) = layer_mean_uv_agl(&z_agl, u, v, high_bot, top_cap);
+
+    let du = u_high - u_low;
+    let dv = v_high - v_low;
     let shear_mag = (du * du + dv * dv).sqrt().max(1e-6);
-    // Right-mover deviation: d * (shear x k) / |shear| = 7.5 * (dv, -du) / |shear|
+    // Right-mover orthogonal deviation: 7.5 m/s * (shear x k) / |shear|
     let d_dev = 7.5;
     let c_u = u_mean + d_dev * (dv / shear_mag);
     let c_v = v_mean - d_dev * (du / shear_mag);
 
-    // 0-3 km SRH = - \int_0^{3km} [ (u - c_u) dv - (v - c_v) du ]
-    // Wait: standard right-turning hodograph in NH has SRH = \int [(V - C) x dV/dz] . k dz
-    // Note: (V - C) x dV/dz |_z = (u - c_u) dv/dz - (v - c_v) du/dz.
-    // Wait: for clockwise turning hodograph (e.g. southerlies at surface v>0, westerlies aloft u>0):
-    // V_0 = (0, 10), V_1 = (20, 10), C = (10, 2): V_avg - C = (0, 8), dV = (20, 0) => (u-cu)*dv - (v-cv)*du = 0 - 8*20 = -160,
-    // so NH cyclonic SRH is -\int [(u - c_u) dv - (v - c_v) du] = \int [(v - c_v) du - (u - c_u) dv]!
-    let mut srh = 0.0;
-    for i in 0..(n - 1) {
-        if z_m[i] >= 3000.0 {
-            break;
+    // Exact 0-3000 m AGL SRH = \int_0^{3000} [(v - c_v) du - (u - c_u) dv]
+    let srh_top = 3000.0_f64.min(z_agl[n - 1]);
+    let mut knots = vec![0.0, srh_top];
+    for &z in &z_agl {
+        if z > 1e-6 && z < srh_top - 1e-6 {
+            knots.push(z);
         }
-        let u_bar = 0.5 * (u_ms[i] + u_ms[i + 1]) - c_u;
-        let v_bar = 0.5 * (v_ms[i] + v_ms[i + 1]) - c_v;
-        let du_seg = u_ms[i + 1] - u_ms[i];
-        let dv_seg = v_ms[i + 1] - v_ms[i];
-        srh += v_bar * du_seg - u_bar * dv_seg;
+    }
+    knots.sort_by(|a, b| a.total_cmp(b));
+    let mut srh = 0.0;
+    for seg in knots.windows(2) {
+        let (za, zb) = (seg[0], seg[1]);
+        if zb <= za {
+            continue;
+        }
+        let (ua, va) = interp_uv_agl(&z_agl, u, v, za);
+        let (ub, vb) = interp_uv_agl(&z_agl, u, v, zb);
+        let u_bar = 0.5 * (ua + ub) - c_u;
+        let v_bar = 0.5 * (va + vb) - c_v;
+        srh += v_bar * (ub - ua) - u_bar * (vb - va);
     }
     ((c_u, c_v), srh)
 }
@@ -187,7 +234,10 @@ pub fn ehi_and_significant_tornado_parameter(
     (ehi, stp)
 }
 
-/// Operational thunderstorm heuristic indices: `(K_Index, Total_Totals, Showalter_Approx_C)`.
+/// Operational thunderstorm stability indices: `(K_Index, Total_Totals, Showalter_Index_C)`.
+///
+/// Computes Showalter Index ($T_{500} - T_{\text{parcel}, 850\to 500}$) via exact Bolton LCL +
+/// RK2 pseudoadiabatic parcel ascent from `850 hPa` to `500 hPa`.
 pub fn convective_heuristic_indices(
     t850_c: f64,
     td850_c: f64,
@@ -195,11 +245,45 @@ pub fn convective_heuristic_indices(
     td700_c: f64,
     t500_c: f64,
 ) -> (f64, f64, f64) {
+    use crate::physics::RD_DRY_AIR;
+    use crate::thermo::{lifting_condensation_level, moist_adiabatic_lapse_rate};
+
     let k_index = (t850_c - t500_c) + td850_c - (t700_c - td700_c);
     let total_totals = (t850_c - t500_c) + (td850_c - t500_c);
-    // Approximate moist parcel lift from 850 hPa to 500 hPa (~3.9 km lift)
-    let theta_e_proxy_500_c = (0.5 * (t850_c + td850_c)) - 19.5;
-    let showalter = t500_c - theta_e_proxy_500_c;
+
+    let t850_k = t850_c + 273.15;
+    let td850_k = (td850_c + 273.15).min(t850_k);
+    let p850 = 85_000.0_f64;
+    let p500 = 50_000.0_f64;
+    let tp_500_c = if let Ok((t_lcl, p_lcl, _)) = lifting_condensation_level(t850_k, td850_k, p850)
+    {
+        if p_lcl <= p500 {
+            // Parcel stays unsaturated all the way to 500 hPa
+            let tp = t850_k * (p500 / p850).powf(RD_DRY_AIR / CP_DRY_AIR);
+            tp - 273.15
+        } else {
+            // Moist pseudoadiabatic RK2 integration in `ln(p)` from `p_lcl` down to `500 hPa`:
+            // `dT / d(ln p) = (R_d * T / g) * Gamma_m(T, p)`
+            let steps = 32usize;
+            let d_lnp = (p500.ln() - p_lcl.ln()) / (steps as f64); // negative
+            let mut t_cur = t_lcl;
+            let mut lnp_cur = p_lcl.ln();
+            for _ in 0..steps {
+                let p_cur = lnp_cur.exp();
+                let gm1 = moist_adiabatic_lapse_rate(t_cur, p_cur).unwrap_or(0.0065);
+                let dt1 = ((RD_DRY_AIR * t_cur) / GRAVITY_G) * gm1 * d_lnp;
+                let t_mid = t_cur + 0.5 * dt1;
+                let p_mid = (lnp_cur + 0.5 * d_lnp).exp();
+                let gm2 = moist_adiabatic_lapse_rate(t_mid, p_mid).unwrap_or(gm1);
+                t_cur += ((RD_DRY_AIR * t_mid) / GRAVITY_G) * gm2 * d_lnp;
+                lnp_cur += d_lnp;
+            }
+            t_cur - 273.15
+        }
+    } else {
+        (0.5 * (t850_c + td850_c)) - 19.5
+    };
+    let showalter = t500_c - tp_500_c;
     (k_index, total_totals, showalter)
 }
 

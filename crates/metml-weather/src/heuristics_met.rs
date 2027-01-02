@@ -7,7 +7,7 @@
 
 use crate::grid::LatLonGrid;
 use crate::physics::spherical_gradient;
-use axiom_core::{astar_grid_8dir, AStarOutcome};
+use metml_core::{astar_grid_8dir, AStarOutcome};
 
 /// Detected tropical cyclone candidate satisfying MSLP local minimum, cyclonic vorticity, and warm-core criteria.
 #[derive(Debug, Clone, Copy)]
@@ -39,10 +39,25 @@ pub fn detect_typhoon_centers_heuristic(
     let mut found = Vec::new();
 
     for i in 1..(grid.n_lat.saturating_sub(1)) {
+        let lat = grid.lat_rad[i];
         for j in 0..grid.n_lon {
             let idx = i * grid.n_lon + j;
             let p = slp_hpa[idx];
-            if p > max_slp || vort_s1[idx] < min_vort || upper_t_anom_k[idx] < min_warm {
+            // Cyclonic vorticity is positive in NH (lat > 0) and negative in SH (lat < 0)!
+            let cyclonic_vort = if lat > 1e-6 {
+                vort_s1[idx]
+            } else if lat < -1e-6 {
+                -vort_s1[idx]
+            } else {
+                vort_s1[idx].abs()
+            };
+            if !p.is_finite()
+                || p > max_slp
+                || !cyclonic_vort.is_finite()
+                || cyclonic_vort < min_vort
+                || !upper_t_anom_k[idx].is_finite()
+                || upper_t_anom_k[idx] < min_warm
+            {
                 continue;
             }
             let jm = (j + grid.n_lon - 1) % grid.n_lon;
@@ -309,5 +324,29 @@ mod tests {
         }
         let route = weather_routing_astar_typhoon(10, 10, &wind, 25.0, (5, 1), (5, 8)).unwrap();
         assert!(route.path.iter().all(|&(r, c)| wind[r * 10 + c] < 25.0));
+
+        // Dual-hemisphere Tropical Cyclone detection: NH (lat > 0, vort > 0) AND SH (lat < 0, vort < 0)
+        let grid = LatLonGrid::gaussian(16, 32);
+        let n = grid.num_cells();
+        let mut slp = vec![1012.0; n];
+        let mut vort = vec![0.0; n];
+        let mut warm = vec![0.0; n];
+
+        // Southern Hemisphere cyclone at row 4 (lat < 0) with NEGATIVE cyclonic vorticity -1.5e-4
+        let sh_idx = 4 * 32 + 8;
+        slp[sh_idx] = 965.0;
+        vort[sh_idx] = -1.5e-4;
+        warm[sh_idx] = 3.5;
+
+        // Northern Hemisphere typhoon at row 11 (lat > 0) with POSITIVE cyclonic vorticity +1.6e-4
+        let nh_idx = 11 * 32 + 20;
+        slp[nh_idx] = 958.0;
+        vort[nh_idx] = 1.6e-4;
+        warm[nh_idx] = 4.0;
+
+        let tcs = detect_typhoon_centers_heuristic(&grid, &slp, &vort, &warm, (985.0, 1.0e-4, 2.0));
+        assert_eq!(tcs.len(), 2, "must detect both NH and SH tropical cyclones: {tcs:?}");
+        assert!(tcs.iter().any(|c| c.lat_deg > 0.0 && c.vorticity_s1 > 0.0));
+        assert!(tcs.iter().any(|c| c.lat_deg < 0.0 && c.vorticity_s1 < 0.0));
     }
 }

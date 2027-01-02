@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""rust-metml (AxiomDL) Architecture Contract Guard (Anti-AI-Slop Gate).
+"""rust-metml (AxiomDL) Hardened Architecture Contract Guard (Anti-AI-Slop Gate v0.6).
 
 Verifies:
-1. Strict acyclic layer dependency rules across all 10 crates.
-2. Zero external crates.io dependencies in the core workspace (pure Rust).
-3. `#![forbid(unsafe_code)]` present in every safe-layer crate (7 of 10).
-4. `unsafe` keywords confined strictly to whitelisted firewall files:
-   - `axiom-pal` (OS dlopen & aligned memory)
-   - `axiom-hal/src/cpu/simd.rs` (AVX-512F / AVX2+FMA intrinsics)
-   - `axiom-hal/src/accel.rs` (live C-ABI driver symbol invocation)
-   - `axiom-ffi/src/lib.rs` (extern "C" FFI pointer boundary)
-5. PlantUML blueprints exist and cover all workspace crates.
+1. Strict acyclic layer dependency DAG across all 10 workspace crates using `tomllib`
+   (inspecting `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`,
+   `[target.'cfg(...)'.*]`, `package = "..."` renames, and workspace member parity).
+2. Zero external `crates.io`, `git`, or out-of-tree `path` dependencies.
+3. Un-commented `#![forbid(unsafe_code)]` enforced in every target root (`src/lib.rs`,
+   `src/main.rs`, `src/bin/*.rs`, `tests/*.rs`, `examples/*.rs`, `benches/*.rs`, `build.rs`)
+   of all 7 safe-layer crates, with zero `allow/warn/deny(unsafe_code)` weakenings.
+4. Full lexical comment/string stripping before scanning every `.rs` file for `unsafe`,
+   `extern`, `no_mangle`, `export_name`, `link_section`, and `include!`, confining
+   low-level constructs strictly to the 5 whitelisted firewall files.
+5. PlantUML blueprints, architecture docs, and polyglot FFI artifacts remain synchronized.
 """
 
 from __future__ import annotations
@@ -18,96 +20,335 @@ from __future__ import annotations
 import pathlib
 import re
 import sys
+import tomllib
+from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-LAYER_RANK = {
-    "axiom-core": 0,
-    "axiom-pal": 1,
-    "axiom-hal": 2,
-    "axiom-tensor": 3,
-    "axiom-ir": 4,
-    "axiom-autograd": 5,
-    "axiom-nn": 6,
+LAYER_RANK: dict[str, int] = {
+    "metml-core": 0,
+    "metml-pal": 1,
+    "metml-hal": 2,
+    "metml-tensor": 3,
+    "metml-ir": 4,
+    "metml-autograd": 5,
+    "metml-nn": 6,
     "metml-weather": 7,
-    "axiom-ffi": 8,
-    "axiom-cli": 9,
+    "metml-ffi": 8,
+    "metml-cli": 9,
 }
 
-FORBID_UNSAFE_CRATES = {
-    "axiom-core",
-    "axiom-tensor",
-    "axiom-ir",
-    "axiom-autograd",
-    "axiom-nn",
+FORBID_UNSAFE_CRATES: set[str] = {
+    "metml-core",
+    "metml-tensor",
+    "metml-ir",
+    "metml-autograd",
+    "metml-nn",
     "metml-weather",
-    "axiom-cli",
+    "metml-cli",
 }
 
-ALLOWED_UNSAFE_PATHS = {
-    "crates/axiom-pal/src/dlopen.rs",
-    "crates/axiom-pal/src/memory.rs",
-    "crates/axiom-hal/src/cpu/simd.rs",
-    "crates/axiom-hal/src/accel.rs",
-    "crates/axiom-ffi/src/lib.rs",
+ALLOWED_UNSAFE_PATHS: set[str] = {
+    "crates/metml-pal/src/dlopen.rs",
+    "crates/metml-pal/src/memory.rs",
+    "crates/metml-hal/src/cpu/simd.rs",
+    "crates/metml-hal/src/accel.rs",
+    "crates/metml-ffi/src/lib.rs",
 }
+
+
+def strip_rust_comments_and_strings(src: str) -> str:
+    """Strip Rust line/block comments (with nesting) and string/byte/char literals.
+
+    Preserves newlines and replaces comments/literal bodies with spaces/empty quotes so
+    token boundaries cannot fuse across stripped regions and keywords hidden inside
+    comments or string literals neither trigger false positives nor mask real code.
+    """
+    out: list[str] = []
+    n = len(src)
+    i = 0
+
+    while i < n:
+        ch = src[i]
+
+        # Line comment //
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            out.append(" ")
+            continue
+
+        # Nested block comment /* ... */
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            depth = 1
+            i += 2
+            out.append(" ")
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            out.append(" ")
+            continue
+
+        # Raw string r#"..."#, br#"..."#, cr#"..."#
+        if ch in ("r", "b", "c"):
+            start = i
+            if ch in ("b", "c") and i + 1 < n and src[i + 1] == "r":
+                j = i + 2
+            elif ch == "r":
+                j = i + 1
+            else:
+                j = -1
+
+            if j != -1 and j < n and (src[j] == "#" or src[j] == '"'):
+                hashes = 0
+                while j < n and src[j] == "#":
+                    hashes += 1
+                    j += 1
+                if j < n and src[j] == '"':
+                    j += 1
+                    closing = '"' + ("#" * hashes)
+                    end_idx = src.find(closing, j)
+                    if end_idx == -1:
+                        newlines = src[start:].count("\n")
+                        out.append('""' + ("\n" * newlines))
+                        break
+                    newlines = src[start : end_idx + len(closing)].count("\n")
+                    out.append('""' + ("\n" * newlines))
+                    i = end_idx + len(closing)
+                    continue
+
+        # Byte / C string literal b"..." or c"..."
+        if ch in ("b", "c") and i + 1 < n and src[i + 1] == '"':
+            i += 2
+            newlines = 0
+            while i < n:
+                if src[i] == "\\":
+                    if i + 1 < n and src[i + 1] == "\n":
+                        newlines += 1
+                    i += 2
+                    continue
+                if src[i] == "\n":
+                    newlines += 1
+                if src[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            out.append('""' + ("\n" * newlines))
+            continue
+
+        # Normal string literal "..."
+        if ch == '"':
+            i += 1
+            newlines = 0
+            while i < n:
+                if src[i] == "\\":
+                    if i + 1 < n and src[i + 1] == "\n":
+                        newlines += 1
+                    i += 2
+                    continue
+                if src[i] == "\n":
+                    newlines += 1
+                if src[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            out.append('""' + ("\n" * newlines))
+            continue
+
+        # Character literal 'x' or '\x7f' (distinguished from lifetime 'a)
+        if ch == "'":
+            if i + 2 < n and src[i + 1] != "\\" and src[i + 1] != "'" and src[i + 2] == "'":
+                out.append("' '")
+                i += 3
+                continue
+            if i + 2 < n and src[i + 1] == "\\":
+                j = i + 2
+                while j < n and src[j] != "'" and src[j] != "\n":
+                    j += 1
+                if j < n and src[j] == "'":
+                    out.append("' '")
+                    i = j + 1
+                    continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def _validate_dep_table(
+    crate: str,
+    rank: int,
+    section_label: str,
+    dep_table: dict[str, Any],
+    errors: list[str],
+) -> None:
+    for dep_alias, spec in dep_table.items():
+        actual_pkg = dep_alias
+        if isinstance(spec, dict):
+            if "package" in spec and isinstance(spec["package"], str):
+                actual_pkg = spec["package"]
+            for banned_key in ("git", "registry", "registry-index"):
+                if banned_key in spec:
+                    errors.append(
+                        f"{crate} ({section_label}): forbidden external key '{banned_key}' on '{dep_alias}'"
+                    )
+            if "path" in spec:
+                expected_path = f"../{actual_pkg}"
+                if pathlib.PurePosixPath(str(spec["path"])).as_posix() != expected_path:
+                    errors.append(
+                        f"{crate} ({section_label}): dependency '{dep_alias}' path '{spec['path']}' "
+                        f"must point strictly to '{expected_path}'"
+                    )
+        else:
+            errors.append(
+                f"{crate} ({section_label}): dependency '{dep_alias}' must use local workspace path table, not '{spec}'"
+            )
+
+        if actual_pkg not in LAYER_RANK:
+            errors.append(
+                f"{crate} ({section_label}): forbidden external dependency '{actual_pkg}' "
+                f"(alias '{dep_alias}'; workspace must remain zero-dependency)"
+            )
+        elif LAYER_RANK[actual_pkg] >= rank:
+            errors.append(
+                f"{crate} (layer {rank}, {section_label}) illegally depends on "
+                f"{actual_pkg} (layer {LAYER_RANK[actual_pkg]})"
+            )
 
 
 def check_cargo_deps(errors: list[str]) -> None:
+    root_toml_path = ROOT / "Cargo.toml"
+    if not root_toml_path.exists():
+        errors.append("Missing workspace root Cargo.toml")
+        return
+
+    root_data = tomllib.loads(root_toml_path.read_text(encoding="utf-8"))
+    for forbidden_root_section in ("dependencies", "patch", "replace"):
+        if forbidden_root_section in root_data:
+            errors.append(f"Root Cargo.toml must not contain [{forbidden_root_section}]")
+    ws = root_data.get("workspace", {})
+    if "dependencies" in ws and ws["dependencies"]:
+        errors.append("Root [workspace.dependencies] must remain empty (zero external deps)")
+
+    expected_members = {f"crates/{c}" for c in LAYER_RANK}
+    actual_members = set(ws.get("members", []))
+    if actual_members != expected_members:
+        errors.append(
+            f"Workspace members mismatch: expected {sorted(expected_members)}, got {sorted(actual_members)}"
+        )
+
+    crates_dir = ROOT / "crates"
+    if crates_dir.exists():
+        on_disk = {p.name for p in crates_dir.iterdir() if p.is_dir()}
+        if on_disk != set(LAYER_RANK):
+            errors.append(
+                f"Unregistered directory under crates/: expected {sorted(LAYER_RANK)}, found {sorted(on_disk)}"
+            )
+
     for crate, rank in LAYER_RANK.items():
         cargo_toml = ROOT / "crates" / crate / "Cargo.toml"
         if not cargo_toml.exists():
             errors.append(f"Missing Cargo.toml for {crate}")
             continue
-        text = cargo_toml.read_text(encoding="utf-8")
-        in_deps = False
-        for line in text.splitlines():
-            stripped = line.strip()
-            if stripped.startswith("["):
-                in_deps = stripped in ("[dependencies]", "[dev-dependencies]")
-                continue
-            if not in_deps or not stripped or stripped.startswith("#"):
-                continue
-            m = re.match(r"^([a-zA-Z0-9_-]+)\s*=", stripped)
-            if not m:
-                continue
-            dep = m.group(1)
-            if dep not in LAYER_RANK:
-                errors.append(
-                    f"{crate}: forbidden external dependency '{dep}' (core must remain zero-dep)"
-                )
-            elif LAYER_RANK[dep] >= rank:
-                errors.append(
-                    f"{crate} (layer {rank}) illegally depends on {dep} (layer {LAYER_RANK[dep]})"
-                )
+        data = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
+        pkg_name = data.get("package", {}).get("name")
+        if pkg_name != crate:
+            errors.append(f"{crate}: Cargo.toml package.name='{pkg_name}' must match '{crate}'")
+
+        for sec in ("dependencies", "dev-dependencies", "build-dependencies"):
+            if sec in data and isinstance(data[sec], dict):
+                _validate_dep_table(crate, rank, sec, data[sec], errors)
+
+        targets = data.get("target", {})
+        if isinstance(targets, dict):
+            for cfg_expr, cfg_tbl in targets.items():
+                if isinstance(cfg_tbl, dict):
+                    for sec in ("dependencies", "dev-dependencies", "build-dependencies"):
+                        if sec in cfg_tbl and isinstance(cfg_tbl[sec], dict):
+                            _validate_dep_table(
+                                crate, rank, f"target.{cfg_expr}.{sec}", cfg_tbl[sec], errors
+                            )
+
+
+def _crate_target_roots(crate_dir: pathlib.Path) -> list[pathlib.Path]:
+    roots: list[pathlib.Path] = []
+    for candidate in (
+        crate_dir / "src" / "lib.rs",
+        crate_dir / "src" / "main.rs",
+        crate_dir / "build.rs",
+    ):
+        if candidate.exists():
+            roots.append(candidate)
+    for subdir in (
+        crate_dir / "src" / "bin",
+        crate_dir / "tests",
+        crate_dir / "examples",
+        crate_dir / "benches",
+    ):
+        if subdir.exists():
+            roots.extend(sorted(subdir.glob("*.rs")))
+            for nested_main in sorted(subdir.glob("*/main.rs")):
+                roots.append(nested_main)
+    return roots
+
+
+FORBID_ATTR_RE = re.compile(r"#\s*!\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")
+WEAKEN_UNSAFE_ATTR_RE = re.compile(
+    r"#\s*!?\s*\[\s*(?:allow|warn|deny)\s*\([^]]*\bunsafe_code\b[^]]*\)\s*\]"
+)
+UNSAFE_TOKEN_RE = re.compile(r"\bunsafe\b")
+EXTERN_BLOCK_OR_FN_RE = re.compile(r"\bextern\b")
+SYMBOL_EXPORT_ATTR_RE = re.compile(r"\b(?:no_mangle|export_name|link_section)\b")
+INCLUDE_MACRO_RE = re.compile(r"\binclude(?:_str|_bytes)?\s*!")
 
 
 def check_unsafe_boundaries(errors: list[str]) -> None:
-    for crate in FORBID_UNSAFE_CRATES:
-        lib_rs = ROOT / "crates" / crate / "src" / ("main.rs" if crate == "axiom-cli" else "lib.rs")
-        if not lib_rs.exists():
-            errors.append(f"Missing entry point {lib_rs}")
+    for crate in sorted(FORBID_UNSAFE_CRATES):
+        crate_dir = ROOT / "crates" / crate
+        roots = _crate_target_roots(crate_dir)
+        if not roots:
+            errors.append(f"{crate}: no target entry points (lib.rs / main.rs) found")
             continue
-        text = lib_rs.read_text(encoding="utf-8")
-        if "#![forbid(unsafe_code)]" not in text:
-            errors.append(
-                f"{crate}: missing `#![forbid(unsafe_code)]` in {lib_rs.relative_to(ROOT)}"
-            )
+        for root_rs in roots:
+            stripped = strip_rust_comments_and_strings(root_rs.read_text(encoding="utf-8"))
+            rel = root_rs.relative_to(ROOT).as_posix()
+            if not FORBID_ATTR_RE.search(stripped):
+                errors.append(f"{crate}: missing active `#![forbid(unsafe_code)]` in {rel}")
+            if WEAKEN_UNSAFE_ATTR_RE.search(stripped):
+                errors.append(f"{crate}: forbidden unsafe_code lint override in {rel}")
 
-    unsafe_re = re.compile(r"\bunsafe\b")
     for rs_file in sorted((ROOT / "crates").rglob("*.rs")):
         rel = rs_file.relative_to(ROOT).as_posix()
-        text = rs_file.read_text(encoding="utf-8")
-        cleaned_lines = []
-        for line in text.splitlines():
-            code = line.split("//", 1)[0]
-            if "forbid(unsafe_code)" in code:
-                continue
-            cleaned_lines.append(code)
-        cleaned = "\n".join(cleaned_lines)
-        if unsafe_re.search(cleaned) and rel not in ALLOWED_UNSAFE_PATHS:
+        stripped = strip_rust_comments_and_strings(rs_file.read_text(encoding="utf-8"))
+
+        if INCLUDE_MACRO_RE.search(stripped):
+            errors.append(f"Forbidden `include*!` macro in {rel} (all sources must be explicit modules)")
+
+        if rel in ALLOWED_UNSAFE_PATHS:
+            continue
+
+        without_forbid = FORBID_ATTR_RE.sub(" ", stripped)
+        if UNSAFE_TOKEN_RE.search(without_forbid):
             errors.append(
-                f"Unauthorized `unsafe` usage in {rel} (allowed only in {sorted(ALLOWED_UNSAFE_PATHS)})"
+                f"Unauthorized `unsafe` token in {rel} (allowed only in {sorted(ALLOWED_UNSAFE_PATHS)})"
+            )
+        if EXTERN_BLOCK_OR_FN_RE.search(without_forbid):
+            errors.append(
+                f"Unauthorized `extern` FFI construct in {rel} (allowed only in {sorted(ALLOWED_UNSAFE_PATHS)})"
+            )
+        if SYMBOL_EXPORT_ATTR_RE.search(without_forbid):
+            errors.append(
+                f"Unauthorized symbol export attribute in {rel} (allowed only in {sorted(ALLOWED_UNSAFE_PATHS)})"
             )
 
 
@@ -143,8 +384,27 @@ def check_plantuml_and_docs_sync(errors: list[str]) -> None:
             errors.append(f"Missing required polyglot FFI / CI artifact: {required_rel}")
 
 
+def run_self_tests(errors: list[str]) -> None:
+    """Built-in adversarial regression self-tests against known red-team bypass patterns."""
+    sneaky_1 = "fn bad() { unsafe { core::ptr::null::<u8>().read(); } /* forbid(unsafe_code) */ }"
+    s1 = FORBID_ATTR_RE.sub(" ", strip_rust_comments_and_strings(sneaky_1))
+    if not UNSAFE_TOKEN_RE.search(s1):
+        errors.append("Guard self-test failed: inline block-comment bypass was not detected")
+
+    sneaky_2 = "// #![forbid(unsafe_code)]\npub fn f() {}"
+    s2 = strip_rust_comments_and_strings(sneaky_2)
+    if FORBID_ATTR_RE.search(s2):
+        errors.append("Guard self-test failed: commented-out forbid(unsafe_code) was accepted")
+
+    sneaky_3 = 'const S: &str = "#![forbid(unsafe_code)]";\npub fn f() {}'
+    s3 = strip_rust_comments_and_strings(sneaky_3)
+    if FORBID_ATTR_RE.search(s3):
+        errors.append("Guard self-test failed: string-literal forbid(unsafe_code) was accepted")
+
+
 def main() -> int:
     errors: list[str] = []
+    run_self_tests(errors)
     check_cargo_deps(errors)
     check_unsafe_boundaries(errors)
     check_plantuml_and_docs_sync(errors)
@@ -156,7 +416,7 @@ def main() -> int:
     print(
         f"rust-metml Architecture Contract Guard PASSED "
         f"({len(LAYER_RANK)} crates, {len(FORBID_UNSAFE_CRATES)} forbid(unsafe_code), "
-        f"{len(ALLOWED_UNSAFE_PATHS)} isolated unsafe files, docs & polyglot FFI synced)."
+        f"{len(ALLOWED_UNSAFE_PATHS)} isolated unsafe files, tomllib + lexer verified)."
     )
     return 0
 

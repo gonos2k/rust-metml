@@ -1,7 +1,7 @@
 //! Spherical atmospheric stencil operators & differentiable physics conservation losses.
 
 use crate::grid::{LatLonGrid, EARTH_RADIUS_M};
-use axiom_core::{repro_sum_f64, AxiomError, AxiomResult};
+use metml_core::{repro_sum_f64, AxiomError, AxiomResult};
 use core::f64::consts::TAU;
 
 /// Dry air specific gas constant `R_d` in `J / (kg * K)`.
@@ -26,7 +26,8 @@ pub fn rossby_haurwitz_wave(grid: &LatLonGrid, phase_rad: f64, wavenumber: usize
     out
 }
 
-/// Spherical horizontal gradient `(df/dx, df/dy)` in `1/m` using periodic-longitude central differences.
+/// Spherical horizontal gradient `(df/dx, df/dy)` in `1/m` using periodic-longitude central differences
+/// and 2nd-order non-uniform 3-point Lagrange latitude differences on Gaussian grids.
 pub fn spherical_gradient(grid: &LatLonGrid, field: &[f64]) -> AxiomResult<(Vec<f64>, Vec<f64>)> {
     if field.len() != grid.num_cells() {
         return Err(AxiomError::ShapeMismatch {
@@ -37,27 +38,42 @@ pub fn spherical_gradient(grid: &LatLonGrid, field: &[f64]) -> AxiomResult<(Vec<
     let dlon = TAU / (grid.n_lon as f64);
     let mut df_dx = vec![0.0f64; grid.num_cells()];
     let mut df_dy = vec![0.0f64; grid.num_cells()];
+    let inv_r = 1.0 / EARTH_RADIUS_M;
 
     for i in 0..grid.n_lat {
         let cos_lat = grid.lat_rad[i].cos().max(1e-4);
         let inv_2dx = 1.0 / (2.0 * EARTH_RADIUS_M * cos_lat * dlon);
-        let i_prev = i.saturating_sub(1);
-        let i_next = (i + 1).min(grid.n_lat - 1);
-        let dlat = (grid.lat_rad[i_next] - grid.lat_rad[i_prev]).max(1e-8);
-        let inv_dy = 1.0 / (EARTH_RADIUS_M * dlat);
 
         for j in 0..grid.n_lon {
             let j_prev = (j + grid.n_lon - 1) % grid.n_lon;
             let j_next = (j + 1) % grid.n_lon;
             let idx = i * grid.n_lon + j;
-            df_dx[idx] = (field[i * grid.n_lon + j_next] - field[i * grid.n_lon + j_prev]) * inv_2dx;
-            df_dy[idx] = (field[i_next * grid.n_lon + j] - field[i_prev * grid.n_lon + j]) * inv_dy;
+            df_dx[idx] =
+                (field[i * grid.n_lon + j_next] - field[i * grid.n_lon + j_prev]) * inv_2dx;
+
+            let df_dlat = if grid.n_lat >= 3 && i > 0 && i + 1 < grid.n_lat {
+                let hm = (grid.lat_rad[i] - grid.lat_rad[i - 1]).max(1e-12);
+                let hp = (grid.lat_rad[i + 1] - grid.lat_rad[i]).max(1e-12);
+                let fm = field[(i - 1) * grid.n_lon + j];
+                let f0 = field[idx];
+                let fp = field[(i + 1) * grid.n_lon + j];
+                (-hp / (hm * (hm + hp))) * fm
+                    + ((hp - hm) / (hm * hp)) * f0
+                    + (hm / (hp * (hm + hp))) * fp
+            } else {
+                let i_prev = i.saturating_sub(1);
+                let i_next = (i + 1).min(grid.n_lat - 1);
+                let dlat = (grid.lat_rad[i_next] - grid.lat_rad[i_prev]).max(1e-8);
+                (field[i_next * grid.n_lon + j] - field[i_prev * grid.n_lon + j]) / dlat
+            };
+            df_dy[idx] = df_dlat * inv_r;
         }
     }
     Ok((df_dx, df_dy))
 }
 
-/// Spherical horizontal divergence `(1/(R cos phi)) * (du/dlon + d(v cos phi)/dlat)`.
+/// Spherical horizontal divergence `(1/(R cos phi)) * (du/dlon + d(v cos phi)/dlat)`
+/// using 2nd-order non-uniform 3-point Lagrange latitude differences on Gaussian grids.
 pub fn spherical_divergence(grid: &LatLonGrid, u: &[f64], v: &[f64]) -> AxiomResult<Vec<f64>> {
     if u.len() != grid.num_cells() || v.len() != grid.num_cells() {
         return Err(AxiomError::ShapeMismatch {
@@ -69,19 +85,28 @@ pub fn spherical_divergence(grid: &LatLonGrid, u: &[f64], v: &[f64]) -> AxiomRes
     let mut div = vec![0.0f64; grid.num_cells()];
     for i in 0..grid.n_lat {
         let cos_lat = grid.lat_rad[i].cos().max(1e-4);
-        let i_prev = i.saturating_sub(1);
-        let i_next = (i + 1).min(grid.n_lat - 1);
-        let dlat = (grid.lat_rad[i_next] - grid.lat_rad[i_prev]).max(1e-8);
-        let cos_prev = grid.lat_rad[i_prev].cos();
-        let cos_next = grid.lat_rad[i_next].cos();
-
         for j in 0..grid.n_lon {
             let j_prev = (j + grid.n_lon - 1) % grid.n_lon;
             let j_next = (j + 1) % grid.n_lon;
             let du_dlon = (u[i * grid.n_lon + j_next] - u[i * grid.n_lon + j_prev]) / (2.0 * dlon);
-            let dvcos_dlat = (v[i_next * grid.n_lon + j] * cos_next
-                - v[i_prev * grid.n_lon + j] * cos_prev)
-                / dlat;
+
+            let dvcos_dlat = if grid.n_lat >= 3 && i > 0 && i + 1 < grid.n_lat {
+                let hm = (grid.lat_rad[i] - grid.lat_rad[i - 1]).max(1e-12);
+                let hp = (grid.lat_rad[i + 1] - grid.lat_rad[i]).max(1e-12);
+                let fm = v[(i - 1) * grid.n_lon + j] * grid.lat_rad[i - 1].cos();
+                let f0 = v[i * grid.n_lon + j] * grid.lat_rad[i].cos();
+                let fp = v[(i + 1) * grid.n_lon + j] * grid.lat_rad[i + 1].cos();
+                (-hp / (hm * (hm + hp))) * fm
+                    + ((hp - hm) / (hm * hp)) * f0
+                    + (hm / (hp * (hm + hp))) * fp
+            } else {
+                let i_prev = i.saturating_sub(1);
+                let i_next = (i + 1).min(grid.n_lat - 1);
+                let dlat = (grid.lat_rad[i_next] - grid.lat_rad[i_prev]).max(1e-8);
+                (v[i_next * grid.n_lon + j] * grid.lat_rad[i_next].cos()
+                    - v[i_prev * grid.n_lon + j] * grid.lat_rad[i_prev].cos())
+                    / dlat
+            };
             div[i * grid.n_lon + j] = (du_dlon + dvcos_dlat) / (EARTH_RADIUS_M * cos_lat);
         }
     }

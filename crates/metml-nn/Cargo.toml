@@ -1,0 +1,16 @@
+[package]
+name = "metml-nn"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "AxiomDL Layer 4.5: RoPE/YaRN, QuantizedLinear, PagedKV/RadixCache, AdamW/Muon, LoRA, GRPO, and AxiomLM"
+
+[dependencies]
+metml-core = { path = "../metml-core" }
+metml-hal = { path = "../metml-hal" }
+metml-tensor = { path = "../metml-tensor" }
+metml-autograd = { path = "../metml-autograd" }
+
+[lints]
+workspace = true

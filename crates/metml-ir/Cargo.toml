@@ -1,0 +1,15 @@
+[package]
+name = "metml-ir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "AxiomDL Layer 3: Unified SSA Computation Graph, Fusion, Lifetime Memory Planner, and Multi-Target TileSchedule Codegen"
+
+[dependencies]
+metml-core = { path = "../metml-core" }
+metml-hal = { path = "../metml-hal" }
+metml-tensor = { path = "../metml-tensor" }
+
+[lints]
+workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "metml-autograd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "AxiomDL Layer 4: Reverse-Mode Tape VJP, Forward-Mode Dual JVP, Richardson GradientChecker, and GradHealth Diagnostics"
+
+[dependencies]
+metml-core = { path = "../metml-core" }
+metml-hal = { path = "../metml-hal" }
+metml-tensor = { path = "../metml-tensor" }
+
+[lints]
+workspace = true

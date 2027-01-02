@@ -11,7 +11,7 @@ env:
 
 jobs:
   verify-and-test:
-    name: Architecture Guard, Clippy, Rust Tests & Polyglot FFI
+    name: Architecture Guard, Clippy, Debug+Release Tests & ASan/UBSan Polyglot FFI
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -25,37 +25,41 @@ jobs:
       - name: Install gfortran for Fortran 2008 KIM FFI test
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gfortran
 
-      - name: 1. Architecture Contract Guard (10 crates, zero external deps, unsafe firewall, docs sync)
+      - name: 1. Architecture Contract Guard (10 metml-* crates, zero external deps, unsafe firewall, docs sync)
         run: python3 scripts/verify_architecture.py
 
-      - name: 2. Cargo Clippy (zero warnings across workspace)
+      - name: 2. Cargo Clippy (zero warnings across all targets)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: 3. Workspace Release Unit & Physics Tests
-        run: cargo test --workspace --release
+      - name: 3. Workspace Debug Unit, Overflow & Adversarial Tests
+        run: cargo test --workspace --locked
 
-      - name: 4. Build C99 FFI Shared Library (libaxiom_ffi.so)
-        run: cargo build --release -p axiom-ffi
+      - name: 4. Workspace Release Unit, Physics & 200-Problem Tests
+        run: cargo test --workspace --release --locked
 
-      - name: 5. Verify Python 3 ctypes FFI Bridge (NetCDF-3 & 3D-SFNO)
+      - name: 5. Build C99 FFI Shared Library (libmetml_ffi.so)
+        run: cargo build --release --locked -p metml-ffi
+
+      - name: 6. Verify Python 3 ctypes FFI Bridge (Bounds/Exfiltration Guards, NetCDF-3 & 3D-SFNO)
         run: python3 python/metml.py
 
-      - name: 6. Verify Strict C99 Header & FFI Bridge (gcc)
+      - name: 7. Verify Strict C99 Header & FFI Bridge under ASan + UBSan (gcc)
         run: |
-          gcc -std=c99 -O2 -Wall -Wextra -Werror c_tests/test_c99_bridge.c \
-            -Ltarget/release -laxiom_ffi -Wl,-rpath,"$PWD/target/release" -lm \
+          gcc -std=c99 -O2 -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Wall -Wextra -Werror c_tests/test_c99_bridge.c \
+            -Iinclude -Ltarget/release -lmetml_ffi -Wl,-rpath,"$PWD/target/release" -lm \
             -o target/release/test_c99_bridge
-          ./target/release/test_c99_bridge
+          ASAN_OPTIONS=detect_leaks=0 ./target/release/test_c99_bridge
 
-      - name: 7. Verify Fortran 2008 iso_c_binding KIM Bridge (gfortran)
+      - name: 8. Verify Fortran 2008 iso_c_binding KIM Bridge (gfortran)
         run: |
-          gfortran -std=f2008 -O2 -Wall -Werror -Jtarget/release \
+          gfortran -std=f2008 -O2 -Wall -Wextra -Werror -Jtarget/release \
             fortran/axiom_metml_mod.f90 fortran/test_kim_bridge.f90 \
-            -Ltarget/release -laxiom_ffi -Wl,-rpath,"$PWD/target/release" \
+            -Ltarget/release -lmetml_ffi -Wl,-rpath,"$PWD/target/release" \
             -o target/release/test_kim_bridge
           ./target/release/test_kim_bridge
 
-      - name: 8. End-to-End CLI Showcase & 200-Problem Use-Case Suite
+      - name: 9. End-to-End CLI Showcase & 200-Problem Use-Case Suite
         run: |
-          cargo run --release -p axiom-cli
-          cargo run --release -p axiom-cli -- --cases
+          cargo run --release --locked -p metml-cli
+          cargo run --release --locked -p metml-cli -- --cases
