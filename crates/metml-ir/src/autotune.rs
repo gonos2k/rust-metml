@@ -57,41 +57,43 @@ pub fn autotune_gemm_tile_heuristic(
         (32, 32, 16, 64),
     ];
 
-    let target_parallel_blocks = (caps.max_parallel_units.max(4)) * 4;
+    let target_parallel_blocks = caps.max_parallel_units.max(4).saturating_mul(4);
     let mut best: Option<AutotuneScore> = None;
 
     for &(bm, bn, bk, threads) in &candidates {
-        let stages = if caps.supports_tensor_cores && (bm * bk + bk * bn) * eb * 3 <= smem_limit {
+        let tile_elems = bm * bk + bk * bn;
+        let smem_1 = tile_elems.saturating_mul(eb);
+        let stages = if caps.supports_tensor_cores && smem_1.saturating_mul(3) <= smem_limit {
             3
-        } else if (bm * bk + bk * bn) * eb * 2 <= smem_limit {
+        } else if smem_1.saturating_mul(2) <= smem_limit {
             2
         } else {
             1
         };
-        let smem_bytes = (bm * bk + bk * bn) * eb * stages;
+        let smem_bytes = smem_1.saturating_mul(stages);
         if smem_bytes > smem_limit {
             continue;
         }
 
         let tiles_m = shape.m.div_ceil(bm).max(1);
         let tiles_n = shape.n.div_ceil(bn).max(1);
-        let spatial_blocks = tiles_m * tiles_n;
+        let spatial_blocks = tiles_m.saturating_mul(tiles_n);
 
         // Split-K heuristic only when spatial blocks fail to fill 1 full wave of parallel units and K is deep
         let mut split_k = 1usize;
         let one_wave_units = caps.max_parallel_units.max(4);
         if spatial_blocks < one_wave_units && shape.k >= bk * 8 {
-            let needed = ((one_wave_units * 2) / spatial_blocks.max(1)).clamp(2, 8);
+            let needed = (one_wave_units.saturating_mul(2) / spatial_blocks.max(1)).clamp(2, 8);
             split_k = needed.min(shape.k / (bk * 4)).max(1);
         }
 
-        let total_blocks = spatial_blocks * split_k;
+        let total_blocks = spatial_blocks.saturating_mul(split_k);
         let wave_utilization = (total_blocks as f64 / target_parallel_blocks as f64).min(1.0);
         // Padding waste penalty when tile is much bigger than M or N
-        let valid_area_ratio = ((shape.m as f64) / ((tiles_m * bm) as f64))
-            * ((shape.n as f64) / ((tiles_n * bn) as f64));
+        let valid_area_ratio = ((shape.m as f64) / ((tiles_m as f64) * (bm as f64)))
+            * ((shape.n as f64) / ((tiles_n as f64) * (bn as f64)));
         // Tile operational intensity: 2*BM*BN*BK FLOPs per (BM*BK + BK*BN)*eb bytes
-        let ai = (2.0 * (bm * bn * bk) as f64) / (((bm * bk + bk * bn) * eb) as f64);
+        let ai = (2.0 * (bm * bn * bk) as f64) / ((tile_elems as f64) * (eb as f64));
         let active_blocks_per_cu = (smem_limit / smem_bytes.max(1)).clamp(1, 4);
         let occupancy = (active_blocks_per_cu as f64 / 4.0).min(1.0);
         let swizzle = optimal_swizzle_xor_bits(bn.max(bk), eb);
@@ -142,8 +144,10 @@ pub fn choose_sparse_vs_dense_heuristic(
     if rows == 0 || cols == 0 || row_nnz.is_empty() {
         return "Dense_GEMM";
     }
-    let total_nnz: usize = row_nnz.iter().sum();
-    let density = (total_nnz as f64) / ((rows * cols) as f64);
+    let total_nnz: usize = row_nnz
+        .iter()
+        .fold(0usize, |acc, &x| acc.saturating_add(x));
+    let density = (total_nnz as f64) / ((rows as f64) * (cols as f64));
     if density > 0.25 {
         return "Dense_GEMM";
     }
@@ -181,7 +185,7 @@ fn simulate_peak_live_bytes(graph: &IrGraph, order: &[NodeId]) -> usize {
     for &nid in order {
         let node = &graph.nodes[nid.0];
         if !matches!(node.op, OpKind::Input { .. }) {
-            live_bytes += node.byte_size();
+            live_bytes = live_bytes.saturating_add(node.byte_size());
         }
         peak_bytes = peak_bytes.max(live_bytes);
         for inp in node.op.inputs() {
@@ -224,20 +228,20 @@ pub fn greedy_schedule_min_peak_memory(graph: &IrGraph) -> (Vec<NodeId>, usize, 
     while !ready.is_empty() {
         // Choose ready node minimizing (alloc - immediately_freed_after_op), prioritizing inputs first
         let mut best_pos = 0usize;
-        let mut best_delta = isize::MAX;
+        let mut best_delta = i128::MAX;
         for (pos, &cand) in ready.iter().enumerate() {
             let node = &graph.nodes[cand];
             if matches!(node.op, OpKind::Input { .. }) {
                 best_pos = pos;
                 break;
             }
-            let alloc = node.byte_size() as isize;
-            let mut freed = 0isize;
+            let alloc = node.byte_size() as i128;
+            let mut freed = 0i128;
             for (inp, cnt_in_op) in node.op.unique_input_counts() {
                 if rem_uses[inp.0] == cnt_in_op
                     && !matches!(graph.nodes[inp.0].op, OpKind::Input { .. })
                 {
-                    freed += graph.nodes[inp.0].byte_size() as isize;
+                    freed += graph.nodes[inp.0].byte_size() as i128;
                 }
             }
             let delta = alloc - freed;
@@ -280,12 +284,16 @@ pub fn plan_activation_checkpointing_sqrt(
     let sqrt_stride = (l as f64).sqrt().ceil() as usize;
     let eval_stride = |stride: usize| -> (Vec<usize>, usize, f64) {
         let ckpts: Vec<usize> = (0..l).step_by(stride).collect();
-        let ckpt_bytes: usize = ckpts.iter().map(|&idx| layer_bytes[idx]).sum();
+        let ckpt_bytes: usize = ckpts
+            .iter()
+            .fold(0usize, |acc, &idx| acc.saturating_add(layer_bytes[idx]));
         let mut max_seg_internal = 0usize;
         for start in (0..l).step_by(stride) {
             let end = (start + stride).min(l);
             let internal: usize = if end > start + 1 {
-                layer_bytes[(start + 1)..end].iter().sum()
+                layer_bytes[(start + 1)..end]
+                    .iter()
+                    .fold(0usize, |acc, &b| acc.saturating_add(b))
             } else {
                 0
             };
@@ -340,9 +348,8 @@ pub fn estimate_fusion_memory_savings_bytes(unfused: &IrGraph, fused: &IrGraph) 
                 .op
                 .inputs()
                 .into_iter()
-                .map(|id| g.nodes[id.0].byte_size())
-                .sum();
-            bytes += write_b + read_b;
+                .fold(0usize, |acc, id| acc.saturating_add(g.nodes[id.0].byte_size()));
+            bytes = bytes.saturating_add(write_b.saturating_add(read_b));
         }
         bytes
     };
@@ -361,19 +368,19 @@ pub fn bucket_sequence_lengths_heuristic(
         return (0, 0);
     }
     let align = align_to.max(1);
-    let align_up = |x: usize| x.div_ceil(align) * align;
+    let align_up = |x: usize| x.div_ceil(align).saturating_mul(align);
 
     let mut sorted = lengths.to_vec();
     sorted.sort_unstable();
     let max_len = align_up(*sorted.last().unwrap());
-    let naive_padded = max_len * sorted.len();
+    let naive_padded = max_len.saturating_mul(sorted.len());
 
     let b = max_buckets.max(1).min(sorted.len());
     let chunk = sorted.len().div_ceil(b);
     let mut bucketed_padded = 0usize;
     for group in sorted.chunks(chunk) {
         let g_max = align_up(*group.last().unwrap());
-        bucketed_padded += g_max * group.len();
+        bucketed_padded = bucketed_padded.saturating_add(g_max.saturating_mul(group.len()));
     }
     (naive_padded, bucketed_padded)
 }

@@ -6,8 +6,8 @@
 //! Zero external dependencies and `#![forbid(unsafe_code)]` (enforced at crate root).
 
 use crate::thermo::GRAVITY_G;
-use core::f64::consts::PI;
-use metml_core::{fft_radix2_inplace, AxiomError, AxiomResult};
+use core::f64::consts::{PI, SQRT_2};
+use metml_core::{fft_radix2_inplace, AxiomError, AxiomResult, Philox4x32};
 use metml_tensor::{jacobi_symmetric_eigen_f64, lbfgs_minimize, svd_jacobi_f64};
 
 #[inline]
@@ -52,8 +52,11 @@ fn weno5_reconstruct_plus(v0: f64, v1: f64, v2: f64, v3: f64, v4: f64) -> f64 {
     let a0 = 0.1 / ((eps + beta0) * (eps + beta0));
     let a1 = 0.6 / ((eps + beta1) * (eps + beta1));
     let a2 = 0.3 / ((eps + beta2) * (eps + beta2));
-    let inv_sum = 1.0 / (a0 + a1 + a2);
-    (a0 * p0 + a1 * p1 + a2 * p2) * inv_sum
+    let sum = a0 + a1 + a2;
+    if !(sum.is_finite() && sum > 0.0) {
+        return 0.1 * p0 + 0.6 * p1 + 0.3 * p2;
+    }
+    (a0 * p0 + a1 * p1 + a2 * p2) / sum
 }
 
 /// Jiang-Shu 5th-Order WENO5 Finite-Volume Periodic Advection ($\partial_t u + c \partial_x u = 0$)
@@ -66,8 +69,11 @@ pub fn weno5_periodic_advect_rk3(
     steps: usize,
 ) -> AxiomResult<Vec<f64>> {
     let n = u0.len();
-    if n < 6 || !c_vel.is_finite() || dx <= 0.0 || dt <= 0.0 {
-        return Err(inv_arg("weno5_periodic_advect_rk3 requires n >= 6, dx > 0, dt > 0"));
+    if n < 6 || !c_vel.is_finite() || !dx.is_finite() || dx <= 0.0 || !dt.is_finite() || dt <= 0.0
+    {
+        return Err(inv_arg(
+            "weno5_periodic_advect_rk3 requires n >= 6 and finite dx > 0, dt > 0",
+        ));
     }
     ensure_finite(u0, "weno5_periodic_advect_rk3")?;
 
@@ -111,7 +117,23 @@ pub fn weno5_periodic_advect_rk3(
             u[i] = (1.0 / 3.0) * u[i] + (2.0 / 3.0) * (u2[i] + dt * k3[i]);
         }
     }
+    ensure_finite(&u, "weno5_periodic_advect_rk3 output")?;
     Ok(u)
+}
+
+#[inline]
+fn desingularize_velocity_kp(h_pos: f64, hu: f64) -> f64 {
+    const EPS: f64 = 1e-6;
+    if h_pos >= EPS {
+        hu / h_pos
+    } else if h_pos <= 0.0 {
+        0.0
+    } else {
+        let h2 = h_pos * h_pos;
+        let h4 = h2 * h2;
+        let eps4 = EPS * EPS * EPS * EPS;
+        (SQRT_2 * h_pos * hu) / (h4 + eps4).sqrt()
+    }
 }
 
 /// 1D Finite-Volume Rusanov (Local Lax-Friedrichs) Shallow-Water Equations Riemann Solver
@@ -124,22 +146,45 @@ pub fn rusanov_shallow_water_1d(
     steps: usize,
 ) -> AxiomResult<(Vec<f64>, Vec<f64>)> {
     let n = h0.len();
-    if n < 4 || hu0.len() != n || dx <= 0.0 || dt <= 0.0 {
+    if n < 4 || hu0.len() != n || !dx.is_finite() || dx <= 0.0 || !dt.is_finite() || dt <= 0.0 {
         return Err(inv_arg("rusanov_shallow_water_1d invalid inputs"));
     }
     ensure_finite(h0, "rusanov h0")?;
     ensure_finite(hu0, "rusanov hu0")?;
     if h0.iter().any(|&h| h <= 0.0) {
-        return Err(inv_arg("rusanov_shallow_water_1d requires strictly positive depth h0"));
+        return Err(inv_arg(
+            "rusanov_shallow_water_1d requires strictly positive depth h0",
+        ));
     }
 
     let mut h = h0.to_vec();
     let mut hu = hu0.to_vec();
+    let mut h_next = vec![0.0; n];
     let mut flux_h = vec![0.0; n + 1];
     let mut flux_hu = vec![0.0; n + 1];
     let inv_dx = 1.0 / dx;
 
+    if steps == 0 {
+        let mut max_smax = 0.0_f64;
+        for i in 0..n {
+            let hi = h[i].max(0.0);
+            let ui = desingularize_velocity_kp(hi, hu[i]);
+            let ci = (GRAVITY_G * hi).sqrt();
+            let s = ui.abs() + ci;
+            if !s.is_finite() {
+                return Err(inv_arg("rusanov_shallow_water_1d non-finite wave speed"));
+            }
+            max_smax = max_smax.max(s);
+        }
+        if !max_smax.is_finite() || max_smax * dt * inv_dx > 1.0 {
+            return Err(inv_arg(
+                "rusanov_shallow_water_1d positivity CFL violated (max_smax * dt / dx > 1)",
+            ));
+        }
+    }
+
     for _ in 0..steps {
+        let mut max_smax = 0.0_f64;
         // Reflective boundaries: h_ghost = h_edge, hu_ghost = -hu_edge => flux_h = 0 at walls
         for iface in 0..=n {
             let (hl, hul, hr, hur) = if iface == 0 {
@@ -149,25 +194,49 @@ pub fn rusanov_shallow_water_1d(
             } else {
                 (h[iface - 1], hu[iface - 1], h[iface], hu[iface])
             };
-            let ul = hul / hl.max(1e-12);
-            let ur = hur / hr.max(1e-12);
-            let cl = (GRAVITY_G * hl.max(1e-12)).sqrt();
-            let cr = (GRAVITY_G * hr.max(1e-12)).sqrt();
-            let smax = (ul.abs() + cl).max(ur.abs() + cr);
+            let hl_pos = hl.max(0.0);
+            let hr_pos = hr.max(0.0);
+            let ul = desingularize_velocity_kp(hl_pos, hul);
+            let ur = desingularize_velocity_kp(hr_pos, hur);
+            let cl = (GRAVITY_G * hl_pos).sqrt();
+            let cr = (GRAVITY_G * hr_pos).sqrt();
+            let smax = if ul.is_nan() || ur.is_nan() || cl.is_nan() || cr.is_nan() {
+                f64::NAN
+            } else {
+                (ul.abs() + cl).max(ur.abs() + cr)
+            };
+            if !smax.is_finite() {
+                return Err(inv_arg("rusanov_shallow_water_1d non-finite wave speed"));
+            }
+            max_smax = max_smax.max(smax);
 
-            let fl_h = hul;
-            let fl_hu = hul * ul + 0.5 * GRAVITY_G * hl * hl;
-            let fr_h = hur;
-            let fr_hu = hur * ur + 0.5 * GRAVITY_G * hr * hr;
+            let fl_h = if hl_pos >= 1e-6 { hul } else { hl_pos * ul };
+            let fr_h = if hr_pos >= 1e-6 { hur } else { hr_pos * ur };
+            let fl_hu = fl_h * ul + 0.5 * GRAVITY_G * hl_pos * hl_pos;
+            let fr_hu = fr_h * ur + 0.5 * GRAVITY_G * hr_pos * hr_pos;
 
-            flux_h[iface] = 0.5 * (fl_h + fr_h) - 0.5 * smax * (hr - hl);
+            flux_h[iface] = 0.5 * (fl_h + fr_h) - 0.5 * smax * (hr_pos - hl_pos);
             flux_hu[iface] = 0.5 * (fl_hu + fr_hu) - 0.5 * smax * (hur - hul);
         }
 
+        if !max_smax.is_finite() || max_smax * dt * inv_dx > 1.0 {
+            return Err(inv_arg(
+                "rusanov_shallow_water_1d positivity CFL violated (max_smax * dt / dx > 1)",
+            ));
+        }
+
         for i in 0..n {
-            h[i] -= dt * inv_dx * (flux_h[i + 1] - flux_h[i]);
+            h_next[i] = h[i] - dt * inv_dx * (flux_h[i + 1] - flux_h[i]);
             hu[i] -= dt * inv_dx * (flux_hu[i + 1] - flux_hu[i]);
         }
+        ensure_finite(&h_next, "rusanov h_next")?;
+        if !h_next.iter().all(|&v| v.is_finite() && v >= 0.0) {
+            return Err(inv_arg(
+                "rusanov_shallow_water_1d negative water depth encountered",
+            ));
+        }
+        ensure_finite(&hu, "rusanov hu_next")?;
+        h.copy_from_slice(&h_next);
     }
     Ok((h, hu))
 }
@@ -205,7 +274,7 @@ pub fn thomas_tridiagonal_solve(
 
     for i in 1..n {
         let denom = diag_b[i] - sub_a[i] * c_star[i - 1];
-        if denom.abs() <= piv_tol {
+        if !denom.is_finite() || denom.abs() <= piv_tol {
             return Err(inv_arg("thomas_tridiagonal_solve zero pivot"));
         }
         c_star[i] = if i + 1 < n { sup_c[i] / denom } else { 0.0 };
@@ -217,6 +286,7 @@ pub fn thomas_tridiagonal_solve(
     for i in (0..(n - 1)).rev() {
         x[i] = d_star[i] - c_star[i] * x[i + 1];
     }
+    ensure_finite(&x, "thomas_tridiagonal_solve output")?;
     Ok(x)
 }
 
@@ -230,13 +300,29 @@ pub fn crank_nicolson_diffusion_1d(
     steps: usize,
 ) -> AxiomResult<Vec<f64>> {
     let n = u0.len();
-    if n < 3 || kappa < 0.0 || dx <= 0.0 || dt <= 0.0 {
+    if n < 3
+        || !kappa.is_finite()
+        || kappa < 0.0
+        || !dx.is_finite()
+        || dx <= 0.0
+        || !dt.is_finite()
+        || dt < 0.0
+    {
         return Err(inv_arg("crank_nicolson_diffusion_1d invalid arguments"));
     }
     ensure_finite(u0, "crank_nicolson u0")?;
+    if steps == 0 || kappa == 0.0 || dt == 0.0 {
+        return Ok(u0.to_vec());
+    }
 
     let m = n - 2;
     let r = 0.5 * kappa * dt / (dx * dx);
+    if !r.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "crank_nicolson courant r overflow".to_string(),
+        });
+    }
     let sub_a = vec![-r; m];
     let diag_b = vec![1.0 + 2.0 * r; m];
     let sup_c = vec![-r; m];
@@ -253,21 +339,28 @@ pub fn crank_nicolson_diffusion_1d(
         let interior = thomas_tridiagonal_solve(&sub_a, &diag_b, &sup_c, &rhs)?;
         u[1..(n - 1)].copy_from_slice(&interior);
     }
+    ensure_finite(&u, "crank_nicolson output")?;
     Ok(u)
 }
 
 /// Exact FFT Spectral Periodic 1D Poisson Solver solving $\partial_{xx} \psi = \zeta$ with zero-mean gauge.
 pub fn fft_poisson_1d_periodic(vorticity: &[f64], domain_length: f64) -> AxiomResult<Vec<f64>> {
     let n = vorticity.len();
-    if n < 4 || !n.is_power_of_two() || domain_length <= 0.0 {
+    if n < 4 || !n.is_power_of_two() || !domain_length.is_finite() || domain_length <= 0.0 {
         return Err(inv_arg(
-            "fft_poisson_1d_periodic requires power-of-two n >= 4 and L > 0",
+            "fft_poisson_1d_periodic requires power-of-two n >= 4 and finite L > 0",
         ));
     }
     ensure_finite(vorticity, "fft_poisson_1d_periodic")?;
+    let max_zeta = vorticity.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
 
     let mut spec: Vec<(f64, f64)> = vorticity.iter().map(|&z| (z, 0.0)).collect();
     fft_radix2_inplace(&mut spec, false)?;
+    if (spec[0].0 / (n as f64)).abs() > 1e-9 * max_zeta.max(1.0) {
+        return Err(inv_arg(
+            "fft_poisson_1d_periodic non-zero mean violates periodic Fredholm compatibility",
+        ));
+    }
     spec[0] = (0.0, 0.0);
     for (m, coeff) in spec.iter_mut().enumerate().skip(1) {
         let k_int = if m <= n / 2 {
@@ -281,7 +374,9 @@ pub fn fft_poisson_1d_periodic(vorticity: &[f64], domain_length: f64) -> AxiomRe
         coeff.1 *= inv_neg_k2;
     }
     fft_radix2_inplace(&mut spec, true)?;
-    Ok(spec.into_iter().map(|(re, _)| re).collect())
+    let out: Vec<f64> = spec.into_iter().map(|(re, _)| re).collect();
+    ensure_finite(&out, "fft_poisson_1d_periodic output")?;
+    Ok(out)
 }
 
 /// Arakawa (1966) 2nd-Order Energy- and Enstrophy-Conserving Discrete Jacobian
@@ -294,7 +389,17 @@ pub fn arakawa_jacobian_2d_periodic(
     dx: f64,
     dy: f64,
 ) -> AxiomResult<Vec<f64>> {
-    if nx < 3 || ny < 3 || psi.len() != nx * ny || zeta.len() != nx * ny || dx <= 0.0 || dy <= 0.0
+    let Some(n_cells) = nx.checked_mul(ny) else {
+        return Err(inv_arg("arakawa_jacobian_2d_periodic dimension overflow"));
+    };
+    if nx < 3
+        || ny < 3
+        || psi.len() != n_cells
+        || zeta.len() != n_cells
+        || !dx.is_finite()
+        || dx <= 0.0
+        || !dy.is_finite()
+        || dy <= 0.0
     {
         return Err(inv_arg("arakawa_jacobian_2d_periodic invalid dimensions"));
     }
@@ -303,7 +408,7 @@ pub fn arakawa_jacobian_2d_periodic(
 
     let idx = |ix: usize, iy: usize| -> usize { iy * nx + ix };
     let inv_4dxdy = 1.0 / (4.0 * dx * dy);
-    let mut jac = vec![0.0; nx * ny];
+    let mut jac = vec![0.0; n_cells];
 
     for jy in 0..ny {
         let jyp = (jy + 1) % ny;
@@ -347,6 +452,7 @@ pub fn arakawa_jacobian_2d_periodic(
             jac[idx(ix, jy)] = (j_pp + j_px + j_xp) / 3.0;
         }
     }
+    ensure_finite(&jac, "arakawa_jacobian_2d_periodic output")?;
     Ok(jac)
 }
 
@@ -456,7 +562,9 @@ pub fn lorenz96_rk4_step(x: &[f64], forcing_f: f64, dt: f64) -> AxiomResult<Vec<
         return Err(inv_arg("lorenz96_rk4_step requires n >= 4 and dt > 0"));
     }
     ensure_finite(x, "lorenz96_rk4_step")?;
-    Ok(lorenz96_rk4_step_with_tape(x, forcing_f, dt).0)
+    let out = lorenz96_rk4_step_with_tape(x, forcing_f, dt).0;
+    ensure_finite(&out, "lorenz96_rk4_step output")?;
+    Ok(out)
 }
 
 /// Configuration for [`lorenz96_4dvar_assimilate`].
@@ -488,13 +596,29 @@ pub fn lorenz96_4dvar_assimilate(
     if n < 4
         || obs_window.is_empty()
         || obs_window.iter().any(|row| row.len() != n)
+        || !cfg.forcing_f.is_finite()
+        || !cfg.dt.is_finite()
         || cfg.dt <= 0.0
+        || !cfg.sigma_b.is_finite()
         || cfg.sigma_b <= 0.0
+        || !cfg.sigma_o.is_finite()
         || cfg.sigma_o <= 0.0
     {
         return Err(inv_arg("lorenz96_4dvar_assimilate invalid arguments"));
     }
     ensure_finite(xb, "lorenz96_4dvar xb")?;
+    for (t, row) in obs_window.iter().enumerate() {
+        for (i, &cell) in row.iter().enumerate() {
+            if let Some(y) = cell {
+                if !y.is_finite() {
+                    return Err(AxiomError::NonFiniteDetected {
+                        index: t.saturating_mul(n).saturating_add(i),
+                        detail: "lorenz96_4dvar obs_window".to_string(),
+                    });
+                }
+            }
+        }
+    }
 
     let inv_b2 = 1.0 / (cfg.sigma_b * cfg.sigma_b);
     let inv_o2 = 1.0 / (cfg.sigma_o * cfg.sigma_o);
@@ -538,8 +662,12 @@ pub fn lorenz96_4dvar_assimilate(
         (cost, grad_x0)
     };
 
-    let (initial_cost, _) = cost_and_grad(xb);
+    let (initial_cost, init_grad) = cost_and_grad(xb);
+    ensure_finite(&[initial_cost], "lorenz96_4dvar initial_cost")?;
+    ensure_finite(&init_grad, "lorenz96_4dvar init_grad")?;
     let opt = lbfgs_minimize(xb, 8, cfg.lbfgs_iters.max(5), 1e-8, cost_and_grad)?;
+    ensure_finite(&opt.x, "lorenz96_4dvar x0_analysis")?;
+    ensure_finite(&[opt.f_val], "lorenz96_4dvar final_cost")?;
     Ok(FourDVarOutcome {
         x0_analysis: opt.x,
         initial_cost,
@@ -557,7 +685,14 @@ pub fn etkf_ensemble_update(
     inflation: f64,
 ) -> AxiomResult<Vec<Vec<f64>>> {
     let k_ens = ensemble.len();
-    if k_ens < 2 || obs_indices.is_empty() || obs_indices.len() != y_obs.len() || r_obs_var <= 0.0 || inflation <= 0.0 {
+    if k_ens < 2
+        || obs_indices.is_empty()
+        || obs_indices.len() != y_obs.len()
+        || !r_obs_var.is_finite()
+        || r_obs_var <= 0.0
+        || !inflation.is_finite()
+        || !(0.1..=100.0).contains(&inflation)
+    {
         return Err(inv_arg("etkf_ensemble_update invalid dimensions or variance"));
     }
     let n_state = ensemble[0].len();
@@ -611,6 +746,7 @@ pub fn etkf_ensemble_update(
             p_inv[p * k_ens + q] += s;
         }
     }
+    ensure_finite(&p_inv, "etkf p_inv")?;
 
     // Eigendecompose SPD p_inv = V Lambda V^T => P_tilde = V Lambda^{-1} V^T,
     // W_a = [(K - 1) P_tilde]^{1/2} = V ((K - 1) / Lambda)^{1/2} V^T
@@ -660,6 +796,7 @@ pub fn etkf_ensemble_update(
             }
             analysis[m_idx][i] = acc;
         }
+        ensure_finite(&analysis[m_idx], "etkf analysis")?;
     }
     Ok(analysis)
 }
@@ -671,7 +808,7 @@ pub fn lorenz63_maximal_lyapunov_exponent(
     warmup_steps: usize,
     measure_steps: usize,
 ) -> AxiomResult<f64> {
-    if !dt.is_finite() || dt <= 0.0 || measure_steps == 0 {
+    if !dt.is_finite() || dt <= 0.0 || dt > 0.1 || measure_steps == 0 {
         return Err(inv_arg("lorenz63_maximal_lyapunov_exponent invalid inputs"));
     }
     let (sigma, rho, beta) = (10.0, 28.0, 8.0 / 3.0);
@@ -702,6 +839,7 @@ pub fn lorenz63_maximal_lyapunov_exponent(
         for i in 0..3 {
             state[i] += (dt / 6.0) * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
         }
+        ensure_finite(&state, "lorenz63 warmup state")?;
     }
 
     let mut v = [1.0, 0.0, 0.0];
@@ -729,12 +867,23 @@ pub fn lorenz63_maximal_lyapunov_exponent(
             state[i] += (dt / 6.0) * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
             v[i] += (dt / 6.0) * (v1[i] + 2.0 * v2[i] + 2.0 * v3[i] + v4[i]);
         }
-        let nrm = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-30);
+        ensure_finite(&state, "lorenz63 state")?;
+        ensure_finite(&v, "lorenz63 tangent")?;
+        let raw_nrm = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if !raw_nrm.is_finite() {
+            return Err(AxiomError::NonFiniteDetected {
+                index: 0,
+                detail: "lorenz63 tangent norm overflow".to_string(),
+            });
+        }
+        let nrm = raw_nrm.max(1e-30);
         log_stretch_sum += nrm.ln();
         v = [v[0] / nrm, v[1] / nrm, v[2] / nrm];
     }
 
-    Ok(log_stretch_sum / ((measure_steps as f64) * dt))
+    let mle = log_stretch_sum / ((measure_steps as f64) * dt);
+    ensure_finite(&[mle], "lorenz63 mle")?;
+    Ok(mle)
 }
 
 /// Outcome of SVD Empirical Orthogonal Function (EOF) climate teleconnection decomposition.
@@ -752,7 +901,10 @@ pub fn eof_teleconnection_svd(
     n_space: usize,
     anomalies: &[f64],
 ) -> AxiomResult<EofOutcome> {
-    if n_time < 2 || n_space < 2 || anomalies.len() != n_time * n_space {
+    let Some(total) = n_time.checked_mul(n_space) else {
+        return Err(inv_arg("eof_teleconnection_svd dimension overflow"));
+    };
+    if n_time < 2 || n_space < 2 || anomalies.len() != total {
         return Err(inv_arg("eof_teleconnection_svd invalid dimensions"));
     }
     ensure_finite(anomalies, "eof_teleconnection_svd")?;
@@ -782,13 +934,26 @@ pub fn two_stream_radiative_transfer(
     asymmetry_g: f64,
 ) -> AxiomResult<(f64, f64, f64)> {
     if !optical_depth_tau.is_finite()
+        || !single_scatter_albedo_w0.is_finite()
+        || !asymmetry_g.is_finite()
         || optical_depth_tau < 0.0
         || !(0.0..=1.0).contains(&single_scatter_albedo_w0)
         || !(-1.0..=1.0).contains(&asymmetry_g)
     {
         return Err(inv_arg("two_stream_radiative_transfer invalid optical parameters"));
     }
-    let w0 = single_scatter_albedo_w0.min(1.0 - 1e-12);
+    if 1.0 - single_scatter_albedo_w0 <= 1e-12 {
+        let gamma1 = (0.75 * (1.0 - asymmetry_g)).max(0.0);
+        let gt = gamma1 * optical_depth_tau;
+        if !gt.is_finite() {
+            return Ok((1.0, 0.0, 0.0));
+        }
+        let refl = if gt > 0.0 { gt / (1.0 + gt) } else { 0.0 };
+        let trans = 1.0 / (1.0 + gt);
+        return Ok((refl, trans, 0.0));
+    }
+
+    let w0 = single_scatter_albedo_w0;
     let gamma1 = 0.25 * (7.0 - w0 * (4.0 + 3.0 * asymmetry_g));
     let gamma2 = -0.25 * (1.0 - w0 * (4.0 - 3.0 * asymmetry_g));
     let k = (gamma1 * gamma1 - gamma2 * gamma2).max(0.0).sqrt();
@@ -798,6 +963,12 @@ pub fn two_stream_radiative_transfer(
 
     // Rewrite sinh/cosh in ratio form with exp(-k*tau) for unconditional stability at large tau
     let denom = k * (1.0 + exp_neg_2kt) + gamma1 * (1.0 - exp_neg_2kt);
+    if !denom.is_finite() || denom <= 0.0 {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "two_stream_radiative_transfer denominator".to_string(),
+        });
+    }
     let refl = (gamma2 * (1.0 - exp_neg_2kt) / denom).clamp(0.0, 1.0);
     let trans = (2.0 * k * exp_neg_kt / denom).clamp(0.0, 1.0);
     let absorp = (1.0 - refl - trans).max(0.0);
@@ -814,7 +985,16 @@ pub fn qg_omega_vertical_velocity_1d(
     dp_pa: f64,
 ) -> AxiomResult<Vec<f64>> {
     let m = forcing_interior.len();
-    if m < 2 || sigma_stability <= 0.0 || f0 == 0.0 || k_horiz <= 0.0 || dp_pa <= 0.0 {
+    if m < 2
+        || !sigma_stability.is_finite()
+        || sigma_stability <= 0.0
+        || !f0.is_finite()
+        || f0.abs() < 1e-7
+        || !k_horiz.is_finite()
+        || k_horiz <= 0.0
+        || !dp_pa.is_finite()
+        || dp_pa <= 0.0
+    {
         return Err(inv_arg("qg_omega_vertical_velocity_1d invalid parameters"));
     }
     ensure_finite(forcing_interior, "qg_omega forcing")?;
@@ -842,7 +1022,11 @@ pub fn eliassen_palm_flux(
     if n == 0
         || v_prime.len() != n
         || theta_prime.len() != n
-        || dtheta_dz.abs() < 1e-12
+        || !f0.is_finite()
+        || f0.abs() < 1e-7
+        || !dtheta_dz.is_finite()
+        || dtheta_dz < 1e-12
+        || !rho0.is_finite()
         || rho0 <= 0.0
     {
         return Err(inv_arg("eliassen_palm_flux invalid inputs"));
@@ -866,6 +1050,7 @@ pub fn eliassen_palm_flux(
         * inv_n;
     let fy = -rho0 * uv_bar;
     let fz = rho0 * f0 * vth_bar / dtheta_dz;
+    ensure_finite(&[fy, fz], "eliassen_palm_flux output")?;
     Ok((fy, fz))
 }
 
@@ -877,29 +1062,38 @@ pub fn stommel_western_boundary_meridional_velocity(
     sverdrup_interior_scale: f64,
     epsilon_wbc: f64,
 ) -> AxiomResult<Vec<f64>> {
-    if x_norm.is_empty() || !sverdrup_interior_scale.is_finite() || epsilon_wbc <= 1e-4 {
-        return Err(inv_arg("stommel_western_boundary_meridional_velocity invalid inputs"));
+    if x_norm.is_empty()
+        || !sverdrup_interior_scale.is_finite()
+        || !epsilon_wbc.is_finite()
+        || !(1e-4..=10.0).contains(&epsilon_wbc)
+    {
+        return Err(inv_arg(
+            "stommel_western_boundary_meridional_velocity invalid inputs",
+        ));
     }
     ensure_finite(x_norm, "stommel x_norm")?;
+    if x_norm.iter().any(|&x| !(0.0..=1.0).contains(&x)) {
+        return Err(inv_arg(
+            "stommel_western_boundary_meridional_velocity requires x_norm in [0, 1]",
+        ));
+    }
 
-    // Solution of eps * psi'' + psi' = -1 with psi(0) = psi(1) = 0:
-    // psi(x) = (1 - x) - (exp(-x/eps) - exp(-1/eps)) / (1 - exp(-1/eps))  (up to constant)
     // Exact ODE: eps psi'' + psi' = -S => psi(x) = S * [ (1 - exp(-x/eps))/(1 - exp(-1/eps)) - x ]
     // => v(x) = d psi / dx = S * [ (1/eps) * exp(-x/eps) / (1 - exp(-1/eps)) - 1 ]
-    let exp_inv = (-1.0 / epsilon_wbc).exp();
-    let denom = (1.0 - exp_inv).max(1e-30);
+    let denom = -(-1.0 / epsilon_wbc).exp_m1();
     let out: Vec<f64> = x_norm
         .iter()
         .map(|&xn| {
-            let xc = xn.clamp(0.0, 1.0);
             sverdrup_interior_scale
-                * (((-xc / epsilon_wbc).exp() / (epsilon_wbc * denom)) - 1.0)
+                * (((-xn / epsilon_wbc).exp() / (epsilon_wbc * denom)) - 1.0)
         })
         .collect();
+    ensure_finite(&out, "stommel output")?;
     Ok(out)
 }
 
-/// Exact Surface Gravity Wave Dispersion Solver ($\omega^2 = g k \tanh(k H)$) via Newton-Raphson.
+/// Exact Surface Gravity Wave Dispersion Solver ($\omega^2 = g k \tanh(k H)$) via dimensionless
+/// Newton-Raphson on $x \tanh x = y \equiv \omega^2 H / g$.
 /// Returns `(wavenumber_k_rad_m, phase_speed_c_ms)`.
 pub fn gravity_wave_dispersion_wavenumber(
     period_sec: f64,
@@ -909,23 +1103,47 @@ pub fn gravity_wave_dispersion_wavenumber(
         return Err(inv_arg("gravity_wave_dispersion_wavenumber requires T > 0, H > 0"));
     }
     let omega = 2.0 * PI / period_sec;
-    let k0_deep = (omega * omega) / GRAVITY_G;
-    // Fenton-McKee initial guess
-    let mut k = k0_deep / ((k0_deep * depth_h_m).sqrt().tanh()).max(1e-6);
+    let y = (omega * omega) * (depth_h_m / GRAVITY_G);
+    if !omega.is_finite() || omega <= 0.0 || !y.is_finite() || y <= 0.0 {
+        return Err(inv_arg(
+            "gravity_wave_dispersion_wavenumber dimensionless parameter overflow/underflow",
+        ));
+    }
 
-    for _ in 0..30 {
-        let kh = k * depth_h_m;
-        let th = kh.tanh();
-        let sech2 = 1.0 - th * th;
-        let f = GRAVITY_G * k * th - omega * omega;
-        let df = GRAVITY_G * (th + kh * sech2);
-        let step = f / df.max(1e-30);
-        k = (k - step).max(1e-12);
-        if step.abs() <= 1e-13 * k {
-            break;
+    let mut x = if y < 1e-8 {
+        y.sqrt() * (1.0 + y / 6.0)
+    } else if y > 50.0 {
+        y
+    } else {
+        y / y.sqrt().tanh()
+    };
+
+    if y <= 50.0 {
+        for _ in 0..40 {
+            let th = x.tanh();
+            let sech2 = 1.0 - th * th;
+            let f = x * th - y;
+            let df = th + x * sech2;
+            if !df.is_finite() || df <= 0.0 {
+                break;
+            }
+            let step = f / df;
+            x = if x > step { x - step } else { 0.5 * x };
+            if step.abs() <= 1e-14 * x {
+                break;
+            }
         }
     }
-    Ok((k, omega / k))
+
+    let rel_res = (x * x.tanh() - y).abs() / y;
+    let k = x / depth_h_m;
+    let c = omega / k;
+    if !k.is_finite() || !c.is_finite() || k <= 0.0 || c <= 0.0 || !rel_res.is_finite() || rel_res > 1e-9 {
+        return Err(inv_arg(
+            "gravity_wave_dispersion_wavenumber failed residual or finiteness verification",
+        ));
+    }
+    Ok((k, c))
 }
 
 /// Pierson-Moskowitz (1964) Fully-Developed Ocean Wind-Wave Energy Spectrum $S(f)$ ($\text{m}^2/\text{Hz}$)
@@ -934,29 +1152,48 @@ pub fn pierson_moskowitz_wave_spectrum(
     freqs_hz: &[f64],
     wind_u19_5_ms: f64,
 ) -> AxiomResult<(Vec<f64>, f64)> {
-    if freqs_hz.len() < 2 || wind_u19_5_ms <= 0.0 || freqs_hz.iter().any(|&f| !f.is_finite() || f <= 0.0) {
-        return Err(inv_arg("pierson_moskowitz_wave_spectrum invalid frequencies or wind"));
+    if freqs_hz.len() < 2
+        || !wind_u19_5_ms.is_finite()
+        || wind_u19_5_ms <= 0.0
+        || freqs_hz.iter().any(|&f| !f.is_finite() || f <= 0.0)
+        || !freqs_hz.windows(2).all(|w| w[1] > w[0])
+    {
+        return Err(inv_arg(
+            "pierson_moskowitz_wave_spectrum invalid frequencies or wind",
+        ));
     }
 
     let alpha_pm = 0.0081;
     let beta_pm = 0.74;
     let f0 = GRAVITY_G / (2.0 * PI * wind_u19_5_ms);
+    let coeff = alpha_pm * GRAVITY_G * GRAVITY_G / (2.0 * PI).powi(4);
     let spec: Vec<f64> = freqs_hz
         .iter()
         .map(|&f| {
             let ratio = f0 / f;
-            let r4 = ratio * ratio * ratio * ratio;
-            (alpha_pm * GRAVITY_G * GRAVITY_G / ((2.0 * PI).powi(4) * f.powi(5)))
-                * (-beta_pm * r4).exp()
+            let r2 = ratio * ratio;
+            let exp_arg = beta_pm * r2 * r2;
+            if !exp_arg.is_finite() || exp_arg > 700.0 {
+                0.0
+            } else {
+                let f5 = f.powi(5);
+                if f5 <= 0.0 {
+                    0.0
+                } else {
+                    (coeff / f5) * (-exp_arg).exp()
+                }
+            }
         })
         .collect();
+    ensure_finite(&spec, "pierson_moskowitz spec")?;
 
     let mut m0 = 0.0;
     for i in 1..freqs_hz.len() {
-        let df = (freqs_hz[i] - freqs_hz[i - 1]).abs();
+        let df = freqs_hz[i] - freqs_hz[i - 1];
         m0 += 0.5 * (spec[i] + spec[i - 1]) * df;
     }
     let hs = 4.0 * m0.sqrt();
+    ensure_finite(&[hs], "pierson_moskowitz hs")?;
     Ok((spec, hs))
 }
 
@@ -969,10 +1206,15 @@ pub fn kohler_critical_radius_and_supersat(
     solute_density_kgm3: f64,
     solute_molar_mass_kgmol: f64,
 ) -> AxiomResult<(f64, f64)> {
-    if temp_k <= 150.0
+    if !temp_k.is_finite()
+        || temp_k <= 150.0
+        || !dry_radius_m.is_finite()
         || dry_radius_m <= 0.0
+        || !vant_hoff_i.is_finite()
         || vant_hoff_i <= 0.0
+        || !solute_density_kgm3.is_finite()
         || solute_density_kgm3 <= 0.0
+        || !solute_molar_mass_kgmol.is_finite()
         || solute_molar_mass_kgmol <= 0.0
     {
         return Err(inv_arg("kohler_critical_radius_and_supersat invalid inputs"));
@@ -989,10 +1231,16 @@ pub fn kohler_critical_radius_and_supersat(
 
     let r_crit = (3.0 * b_raoult / a_kelvin).sqrt();
     let s_crit = ((4.0 * a_kelvin.powi(3)) / (27.0 * b_raoult)).sqrt();
+    if !r_crit.is_finite() || !s_crit.is_finite() || r_crit <= 0.0 || s_crit <= 0.0 {
+        return Err(inv_arg(
+            "kohler_critical_radius_and_supersat overflow or underflow",
+        ));
+    }
     Ok((r_crit, s_crit))
 }
 
-/// Roberts & Lean (2008) Neighborhood Spatial Verification Fractions Skill Score (`FSS in [0, 1]`).
+/// Roberts & Lean (2008) Neighborhood Spatial Verification Fractions Skill Score (`FSS in [0, 1]`)
+/// evaluated in $O(\text{rows} \cdot \text{cols})$ independent of `radius` via 2D summed-area tables.
 pub fn fractions_skill_score_2d(
     rows: usize,
     cols: usize,
@@ -1001,30 +1249,55 @@ pub fn fractions_skill_score_2d(
     threshold: f64,
     radius: usize,
 ) -> AxiomResult<f64> {
-    if rows == 0 || cols == 0 || fcst.len() != rows * cols || obs.len() != rows * cols {
+    let Some(n_cells) = rows.checked_mul(cols) else {
+        return Err(inv_arg("fractions_skill_score_2d dimension overflow"));
+    };
+    if rows == 0
+        || cols == 0
+        || !threshold.is_finite()
+        || fcst.len() != n_cells
+        || obs.len() != n_cells
+    {
         return Err(inv_arg("fractions_skill_score_2d dimension mismatch"));
     }
     ensure_finite(fcst, "fss fcst")?;
     ensure_finite(obs, "fss obs")?;
 
+    let sat_rows = rows
+        .checked_add(1)
+        .ok_or_else(|| inv_arg("fractions_skill_score_2d rows overflow"))?;
+    let sat_cols = cols
+        .checked_add(1)
+        .ok_or_else(|| inv_arg("fractions_skill_score_2d cols overflow"))?;
+    let sat_len = sat_rows
+        .checked_mul(sat_cols)
+        .ok_or_else(|| inv_arg("fractions_skill_score_2d summed-area table overflow"))?;
+
     let box_fractions = |field: &[f64]| -> Vec<f64> {
-        let mut out = vec![0.0; rows * cols];
+        let mut sat = vec![0usize; sat_len];
+        for r in 0..rows {
+            let mut row_hits = 0usize;
+            for c in 0..cols {
+                if field[r * cols + c] >= threshold {
+                    row_hits += 1;
+                }
+                sat[(r + 1) * sat_cols + (c + 1)] = sat[r * sat_cols + (c + 1)] + row_hits;
+            }
+        }
+
+        let mut out = vec![0.0; n_cells];
         for r in 0..rows {
             let r0 = r.saturating_sub(radius);
-            let r1 = (r + radius).min(rows - 1);
+            let r1 = r.saturating_add(radius).min(rows - 1);
+            let rb = r1 + 1;
+            let row_span = rb - r0;
             for c in 0..cols {
                 let c0 = c.saturating_sub(radius);
-                let c1 = (c + radius).min(cols - 1);
-                let mut cnt = 0usize;
-                let mut hits = 0usize;
-                for rr in r0..=r1 {
-                    for cc in c0..=c1 {
-                        cnt += 1;
-                        if field[rr * cols + cc] >= threshold {
-                            hits += 1;
-                        }
-                    }
-                }
+                let c1 = c.saturating_add(radius).min(cols - 1);
+                let cb = c1 + 1;
+                let cnt = row_span * (cb - c0);
+                let hits = (sat[rb * sat_cols + cb] + sat[r0 * sat_cols + c0])
+                    - (sat[r0 * sat_cols + cb] + sat[rb * sat_cols + c0]);
                 out[r * cols + c] = (hits as f64) / (cnt as f64);
             }
         }
@@ -1046,7 +1319,8 @@ pub fn fractions_skill_score_2d(
     Ok((1.0 - mse / mse_ref).clamp(0.0, 1.0))
 }
 
-/// Talagrand Ensemble Rank Histogram (`M + 1` bins) and Pearson $\chi^2$ uniformity statistic.
+/// Talagrand Ensemble Rank Histogram (`M + 1` bins) and Pearson $\chi^2$ uniformity statistic
+/// with deterministic Philox uniform tie-breaking (`Hamill & Colucci 1997`).
 /// `ensemble_cases[case_idx]` holds the `M` member forecasts for `observations[case_idx]`.
 pub fn talagrand_rank_histogram(
     ensemble_cases: &[Vec<f64>],
@@ -1063,9 +1337,23 @@ pub fn talagrand_rank_histogram(
     ensure_finite(observations, "talagrand observations")?;
 
     let mut bins = vec![0usize; m + 1];
-    for (ens, &obs) in ensemble_cases.iter().zip(observations.iter()) {
+    for (case_idx, (ens, &obs)) in ensemble_cases.iter().zip(observations.iter()).enumerate() {
         ensure_finite(ens, "talagrand ens")?;
-        let rank = ens.iter().filter(|&&v| v < obs).count();
+        let mut less = 0usize;
+        let mut ties = 0usize;
+        for &v in ens {
+            if v < obs {
+                less += 1;
+            } else if v == obs {
+                ties += 1;
+            }
+        }
+        let rank = if ties == 0 {
+            less
+        } else {
+            less + ((Philox4x32::new(0x5441_4C41, case_idx as u64).next_u32x4()[0] as usize)
+                % (ties + 1))
+        };
         bins[rank] += 1;
     }
     let expected = (n_cases as f64) / ((m + 1) as f64);
@@ -1133,5 +1421,96 @@ mod tests {
             assert!((ana_grad[i] - fd).abs() < 1e-7, "4D-Var adj mismatch at {i}: {} vs {fd}", ana_grad[i]);
             let _ = &x1;
         }
+    }
+
+    #[test]
+    fn adversarial_overflow_dos_and_pde_physics_guards() {
+        // [III-C01] 64-bit integer wrap (1<<32)*(1<<32) == 0 mod 2^64 & O(R^2) usize::MAX radius DoS
+        if usize::BITS == 64 {
+            let huge = 1usize << 32;
+            assert!(arakawa_jacobian_2d_periodic(huge, huge, &[], &[], 1.0, 1.0).is_err());
+            assert!(fractions_skill_score_2d(huge, huge, &[], &[], 1.0, 1).is_err());
+            assert!(eof_teleconnection_svd(huge, huge, &[]).is_err());
+        }
+        let mut fcst = vec![0.0; 16 * 16];
+        let mut obs = vec![0.0; 16 * 16];
+        fcst[0] = 10.0;
+        obs[255] = 10.0;
+        let fss_inf_r = fractions_skill_score_2d(16, 16, &fcst, &obs, 5.0, usize::MAX).unwrap();
+        assert!((fss_inf_r - 1.0).abs() < 1e-12, "global domain window FSS={fss_inf_r}");
+        assert!(fractions_skill_score_2d(4, 4, &[1.0; 16], &[1.0; 16], f64::NAN, 1).is_err());
+
+        // [III-H01] Lorenz-63 Lyapunov unstable step dt=0.5 rejected
+        assert!(lorenz63_maximal_lyapunov_exponent(0.5, 10, 100).is_err());
+        assert!(lorenz63_maximal_lyapunov_exponent(f64::NAN, 10, 100).is_err());
+
+        // [III-H02] Rusanov SWE CFL violation, NaN dx, and near-dry Kurganov-Petrova positivity
+        assert!(rusanov_shallow_water_1d(&[2.0; 8], &[0.0; 8], f64::NAN, 0.01, 5).is_err());
+        assert!(rusanov_shallow_water_1d(&[2.0; 8], &[0.0; 8], 1.0, 2.0, 5).is_err());
+        let (h_dry, hu_dry) =
+            rusanov_shallow_water_1d(&[1e-9; 8], &[1e-11; 8], 1.0, 1e-3, 5).unwrap();
+        assert!(h_dry.iter().all(|&v| v.is_finite() && v >= 0.0));
+        assert!(hu_dry.iter().all(|&v| v.is_finite()));
+
+        // [III-H03] Lorenz-96 4D-Var Some(NaN) observation rejected with NonFiniteDetected
+        let xb = vec![8.0; 6];
+        let bad_obs = vec![vec![Some(8.0), Some(f64::NAN), None, None, None, None]];
+        let res_4d = lorenz96_4dvar_assimilate(
+            Lorenz96FourDVarConfig {
+                forcing_f: 8.0,
+                dt: 0.05,
+                sigma_b: 1.0,
+                sigma_o: 0.1,
+                lbfgs_iters: 5,
+            },
+            &xb,
+            &bad_obs,
+        );
+        assert!(matches!(res_4d, Err(AxiomError::NonFiniteDetected { .. })));
+
+        // [III-H04] Two-stream exact Meador-Weaver conservative limit (1e13, 1.0, 1.0) & (1e13, 1.0, 0.85)
+        for g in [1.0, 0.85, 0.0, -0.5] {
+            let (r, t, a) = two_stream_radiative_transfer(1e13, 1.0, g).unwrap();
+            assert!(((r + t) - 1.0).abs() <= 1e-15, "g={g}: R={r}, T={t}");
+            assert_eq!(a, 0.0);
+        }
+        assert!(two_stream_radiative_transfer(1.0, f64::NAN, 0.5).is_err());
+
+        // [III-H05] Scalar NaN & domain guards + WENO5 beta^2 overflow linear fallback
+        let large_wave: Vec<f64> = (0..8).map(|i| 1e165 * ((i as f64) * 0.5).sin()).collect();
+        let adv_large = weno5_periodic_advect_rk3(&large_wave, 1.0, 1.0, 0.01, 1).unwrap();
+        assert!(adv_large.iter().all(|v| v.is_finite()));
+        assert!(crank_nicolson_diffusion_1d(&[0.0, 1.0, 0.0], f64::NAN, 0.1, 0.01, 1).is_err());
+        assert!(qg_omega_vertical_velocity_1d(&[1e-12; 4], 2e-6, 0.0, 1e-6, 1e4).is_err());
+        assert!(eliassen_palm_flux(&[1.0; 4], &[1.0; 4], &[1.0; 4], -0.01, 1e-4, 1.0).is_err());
+        assert!(stommel_western_boundary_meridional_velocity(&[-0.1, 0.5], 0.05, 0.04).is_err());
+        assert!(stommel_western_boundary_meridional_velocity(&[0.5], 0.05, 50.0).is_err());
+        assert!(
+            kohler_critical_radius_and_supersat(f64::NAN, 50e-9, 2.0, 2165.0, 0.05844).is_err()
+        );
+
+        // [III-M01] Pierson-Moskowitz non-increasing frequencies & tiny-f underflow guard
+        assert!(pierson_moskowitz_wave_spectrum(&[0.2, 0.1], 10.0).is_err());
+        let (pm_spec, pm_hs) = pierson_moskowitz_wave_spectrum(&[1e-80, 0.1, 0.2], 10.0).unwrap();
+        assert_eq!(pm_spec[0], 0.0);
+        assert!(pm_hs.is_finite() && pm_hs > 0.0);
+
+        // [III-M02] FFT Poisson non-zero mean Fredholm compatibility rejection
+        assert!(fft_poisson_1d_periodic(&[1.0; 8], 2.0 * PI).is_err());
+
+        // [III-M03] Gravity wave dispersion across extreme shallow/tsunami/deep regimes
+        for (period_t, depth_h) in [(3600.0, 4000.0), (86_400.0, 1.0), (0.5, 5000.0)] {
+            let (k, c) = gravity_wave_dispersion_wavenumber(period_t, depth_h).unwrap();
+            assert!(k.is_finite() && c.is_finite() && k > 0.0 && c > 0.0);
+        }
+
+        // [III-M04] Talagrand all-zero dry ensemble uniform tie-breaking
+        let dry_ens = vec![vec![0.0; 10]; 220];
+        let dry_obs = vec![0.0; 220];
+        let (bins, chi2) = talagrand_rank_histogram(&dry_ens, &dry_obs).unwrap();
+        assert_eq!(bins.len(), 11);
+        assert_eq!(bins.iter().sum::<usize>(), 220);
+        assert!(bins.iter().all(|&b| b >= 8), "tie-broken bins={bins:?}");
+        assert!(chi2 < 25.0, "tie-broken chi2={chi2}");
     }
 }

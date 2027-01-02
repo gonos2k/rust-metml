@@ -9,6 +9,8 @@ use core::cmp::Ordering;
 use core::f64::consts::{PI, SQRT_2};
 use std::collections::{BinaryHeap, VecDeque};
 
+const MAX_DP_CELLS: usize = 64_000_000;
+
 #[inline]
 fn inv_arg(msg: &str) -> AxiomError {
     AxiomError::InvalidArgument(msg.to_string())
@@ -52,6 +54,19 @@ pub fn fft_radix2_inplace(buf: &mut [(f64, f64)], inverse: bool) -> AxiomResult<
         return Ok(());
     }
 
+    let max_abs = buf
+        .iter()
+        .map(|&(re, im)| re.abs().max(im.abs()))
+        .fold(0.0_f64, f64::max);
+    let prescaled = inverse && max_abs > 1e300;
+    if prescaled {
+        let inv_n = 1.0 / (n as f64);
+        for elem in buf.iter_mut() {
+            elem.0 *= inv_n;
+            elem.1 *= inv_n;
+        }
+    }
+
     // Bit-reversal permutation
     let mut j = 0usize;
     for i in 1..n {
@@ -87,12 +102,23 @@ pub fn fft_radix2_inplace(buf: &mut [(f64, f64)], inverse: bool) -> AxiomResult<
         len <<= 1;
     }
 
-    if inverse {
+    if inverse && !prescaled {
         let inv_n = 1.0 / (n as f64);
         for elem in buf.iter_mut() {
             elem.0 *= inv_n;
             elem.1 *= inv_n;
         }
+    }
+
+    if let Some((idx, _)) = buf
+        .iter()
+        .enumerate()
+        .find(|(_, &(re, im))| !re.is_finite() || !im.is_finite())
+    {
+        return Err(AxiomError::NonFiniteDetected {
+            index: idx,
+            detail: "non-finite value in FFT output".to_string(),
+        });
     }
     Ok(())
 }
@@ -117,8 +143,9 @@ pub fn welch_psd_f64(signal: &[f64], window_len: usize, hop: usize) -> AxiomResu
     let mut psd = vec![0.0; n_bins];
     let mut buf = vec![(0.0, 0.0); window_len];
     let mut n_seg = 0usize;
+    let max_start = signal.len() - window_len;
     let mut start = 0usize;
-    while start + window_len <= signal.len() {
+    loop {
         for i in 0..window_len {
             buf[i] = (signal[start + i] * hann[i], 0.0);
         }
@@ -129,13 +156,17 @@ pub fn welch_psd_f64(signal: &[f64], window_len: usize, hop: usize) -> AxiomResu
             *p_bin += scale * mag2 / win_energy;
         }
         n_seg += 1;
-        start += hop;
+        match start.checked_add(hop) {
+            Some(next) if next <= max_start => start = next,
+            _ => break,
+        }
     }
 
     let inv_seg = 1.0 / (n_seg as f64);
     for p in &mut psd {
         *p *= inv_seg;
     }
+    ensure_finite_slice(&psd, "welch_psd_f64 output overflow")?;
     Ok(psd)
 }
 
@@ -303,6 +334,12 @@ pub fn dijkstra_shortest_path(
         }
         for &(v, w) in &adj[u] {
             let next = cost + w;
+            if !next.is_finite() {
+                return Err(AxiomError::NonFiniteDetected {
+                    index: v,
+                    detail: "dijkstra_shortest_path path cost overflow".to_string(),
+                });
+            }
             if next < dist[v] {
                 dist[v] = next;
                 prev[v] = u;
@@ -349,9 +386,25 @@ pub fn bellman_ford_shortest_paths(
     for _ in 0..n.saturating_sub(1) {
         let mut changed = false;
         for &(u, v, w) in edges {
-            if dist[u].is_finite() && dist[u] + w < dist[v] - 1e-15 {
-                dist[v] = dist[u] + w;
-                changed = true;
+            if dist[u] == f64::NEG_INFINITY {
+                if dist[v] != f64::NEG_INFINITY {
+                    dist[v] = f64::NEG_INFINITY;
+                    changed = true;
+                }
+            } else if dist[u].is_finite() {
+                let cand = dist[u] + w;
+                if !cand.is_finite() {
+                    if w < 0.0 && dist[v] != f64::NEG_INFINITY {
+                        dist[v] = f64::NEG_INFINITY;
+                        changed = true;
+                    }
+                } else {
+                    let slack = 64.0 * f64::EPSILON * dist[u].abs().max(w.abs());
+                    if dist[v] == f64::INFINITY || cand < dist[v] - slack {
+                        dist[v] = cand;
+                        changed = true;
+                    }
+                }
             }
         }
         if !changed {
@@ -361,9 +414,19 @@ pub fn bellman_ford_shortest_paths(
 
     let mut has_neg_cycle = false;
     for &(u, v, w) in edges {
-        if dist[u].is_finite() && dist[u] + w < dist[v] - 1e-12 {
+        if dist[u] == f64::NEG_INFINITY
+            || (dist[u].is_finite() && !(dist[u] + w).is_finite() && w < 0.0)
+        {
             has_neg_cycle = true;
             break;
+        }
+        if dist[u].is_finite() {
+            let cand = dist[u] + w;
+            let slack = 64.0 * f64::EPSILON * dist[u].abs().max(w.abs());
+            if cand.is_finite() && (dist[v] == f64::INFINITY || cand < dist[v] - slack) {
+                has_neg_cycle = true;
+                break;
+            }
         }
     }
     Ok((dist, has_neg_cycle))
@@ -374,7 +437,10 @@ pub fn floyd_warshall_apsp(n: usize, edges: &[(usize, usize, f64)]) -> AxiomResu
     if n == 0 {
         return Err(inv_arg("floyd_warshall_apsp requires n > 0"));
     }
-    let mut dist = vec![f64::INFINITY; n * n];
+    let Some(nn) = n.checked_mul(n).filter(|&cells| cells <= MAX_DP_CELLS) else {
+        return Err(inv_arg("floyd_warshall_apsp matrix size exceeds limit"));
+    };
+    let mut dist = vec![f64::INFINITY; nn];
     for i in 0..n {
         dist[i * n + i] = 0.0;
     }
@@ -394,11 +460,29 @@ pub fn floyd_warshall_apsp(n: usize, edges: &[(usize, usize, f64)]) -> AxiomResu
             }
             for j in 0..n {
                 let dkj = dist[k * n + j];
-                if dkj.is_finite() && dik + dkj < dist[i * n + j] {
-                    dist[i * n + j] = dik + dkj;
+                if dkj.is_finite() {
+                    let cand = dik + dkj;
+                    if cand == f64::INFINITY {
+                        return Err(inv_arg(
+                            "floyd_warshall_apsp negative cycle or overflow detected",
+                        ));
+                    }
+                    if cand < dist[i * n + j] {
+                        dist[i * n + j] = cand;
+                    }
                 }
             }
         }
+    }
+
+    let max_abs_w = edges.iter().map(|e| e.2.abs()).fold(0.0_f64, f64::max);
+    let diag_tol = -64.0 * f64::EPSILON * max_abs_w;
+    if (0..n).any(|i| !dist[i * n + i].is_finite() || dist[i * n + i] < diag_tol)
+        || dist.iter().any(|&d| d == f64::NEG_INFINITY || d.is_nan())
+    {
+        return Err(inv_arg(
+            "floyd_warshall_apsp negative cycle or overflow detected",
+        ));
     }
     Ok(dist)
 }
@@ -425,6 +509,7 @@ impl DisjointSet {
     }
 
     pub fn find(&mut self, mut x: usize) -> usize {
+        assert!(x < self.parent.len(), "DisjointSet vertex out of bounds");
         while self.parent[x] != x {
             let gp = self.parent[self.parent[x]];
             self.parent[x] = gp;
@@ -463,7 +548,7 @@ pub struct MstOutcome {
     pub edges: Vec<(usize, usize, f64)>,
 }
 
-/// Kruskal Minimum Spanning Tree.
+/// Kruskal Minimum Spanning Tree (yields a Minimum Spanning Forest on disconnected graphs).
 pub fn kruskal_mst(n: usize, edges: &[(usize, usize, f64)]) -> AxiomResult<MstOutcome> {
     if n == 0 {
         return Err(inv_arg("kruskal_mst requires n > 0"));
@@ -487,6 +572,12 @@ pub fn kruskal_mst(n: usize, edges: &[(usize, usize, f64)]) -> AxiomResult<MstOu
             }
         }
     }
+    if !total.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "kruskal_mst total_weight overflow".to_string(),
+        });
+    }
     Ok(MstOutcome {
         total_weight: total,
         edges: mst,
@@ -500,61 +591,60 @@ pub fn tarjan_scc(n: usize, adj: &[Vec<usize>]) -> AxiomResult<Vec<Vec<usize>>> 
         return Err(inv_arg("tarjan_scc invalid adjacency list"));
     }
 
-    struct State<'a> {
-        adj: &'a [Vec<usize>],
-        index: usize,
-        indices: Vec<usize>,
-        lowlink: Vec<usize>,
-        on_stack: Vec<bool>,
-        stack: Vec<usize>,
-        sccs: Vec<Vec<usize>>,
-    }
+    let mut index = 0usize;
+    let mut indices = vec![usize::MAX; n];
+    let mut lowlink = vec![usize::MAX; n];
+    let mut on_stack = vec![false; n];
+    let mut stack = Vec::with_capacity(n);
+    let mut frames: Vec<(usize, usize)> = Vec::new();
+    let mut sccs = Vec::new();
 
-    fn strongconnect(v: usize, st: &mut State<'_>) {
-        st.indices[v] = st.index;
-        st.lowlink[v] = st.index;
-        st.index += 1;
-        st.stack.push(v);
-        st.on_stack[v] = true;
-
-        for &w in &st.adj[v] {
-            if st.indices[w] == usize::MAX {
-                strongconnect(w, st);
-                st.lowlink[v] = st.lowlink[v].min(st.lowlink[w]);
-            } else if st.on_stack[w] {
-                st.lowlink[v] = st.lowlink[v].min(st.indices[w]);
-            }
+    for start_v in 0..n {
+        if indices[start_v] != usize::MAX {
+            continue;
         }
+        indices[start_v] = index;
+        lowlink[start_v] = index;
+        index += 1;
+        stack.push(start_v);
+        on_stack[start_v] = true;
+        frames.push((start_v, 0));
 
-        if st.lowlink[v] == st.indices[v] {
-            let mut comp = Vec::new();
-            while let Some(w) = st.stack.pop() {
-                st.on_stack[w] = false;
-                comp.push(w);
-                if w == v {
-                    break;
+        while let Some(&mut (v, ref mut edge_idx)) = frames.last_mut() {
+            if *edge_idx < adj[v].len() {
+                let w = adj[v][*edge_idx];
+                *edge_idx += 1;
+                if indices[w] == usize::MAX {
+                    indices[w] = index;
+                    lowlink[w] = index;
+                    index += 1;
+                    stack.push(w);
+                    on_stack[w] = true;
+                    frames.push((w, 0));
+                } else if on_stack[w] {
+                    lowlink[v] = lowlink[v].min(indices[w]);
+                }
+            } else {
+                frames.pop();
+                if lowlink[v] == indices[v] {
+                    let mut comp = Vec::new();
+                    while let Some(w) = stack.pop() {
+                        on_stack[w] = false;
+                        comp.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    comp.sort_unstable();
+                    sccs.push(comp);
+                }
+                if let Some(&(parent, _)) = frames.last() {
+                    lowlink[parent] = lowlink[parent].min(lowlink[v]);
                 }
             }
-            comp.sort_unstable();
-            st.sccs.push(comp);
         }
     }
-
-    let mut st = State {
-        adj,
-        index: 0,
-        indices: vec![usize::MAX; n],
-        lowlink: vec![usize::MAX; n],
-        on_stack: vec![false; n],
-        stack: Vec::with_capacity(n),
-        sccs: Vec::new(),
-    };
-    for v in 0..n {
-        if st.indices[v] == usize::MAX {
-            strongconnect(v, &mut st);
-        }
-    }
-    Ok(st.sccs)
+    Ok(sccs)
 }
 
 /// Kahn's $O(V + E)$ BFS Topological Sort. Returns `None` if the directed graph has a cycle.
@@ -613,10 +703,15 @@ pub fn dinic_max_flow_min_cut(
         return Err(inv_arg("dinic_max_flow_min_cut invalid bounds"));
     }
     let mut g: Vec<Vec<FlowEdge>> = vec![Vec::new(); n];
+    let mut max_cap = 0.0_f64;
     for &(u, v, cap) in directed_edges {
         if u >= n || v >= n || !cap.is_finite() || cap < 0.0 {
             return Err(inv_arg("dinic_max_flow_min_cut invalid edge"));
         }
+        if u == v {
+            continue;
+        }
+        max_cap = max_cap.max(cap);
         let fwd_rev = g[v].len();
         let bwd_rev = g[u].len();
         g[u].push(FlowEdge {
@@ -631,14 +726,21 @@ pub fn dinic_max_flow_min_cut(
         });
     }
 
-    fn bfs_level(g: &[Vec<FlowEdge>], s: usize, t: usize, level: &mut [i32]) -> bool {
+    if max_cap == 0.0 {
+        let mut s_side = vec![false; n];
+        s_side[source] = true;
+        return Ok((0.0, s_side));
+    }
+    let eps = max_cap * 1e-15;
+
+    fn bfs_level(g: &[Vec<FlowEdge>], s: usize, t: usize, level: &mut [i32], eps: f64) -> bool {
         level.fill(-1);
         let mut q = VecDeque::new();
         level[s] = 0;
         q.push_back(s);
         while let Some(u) = q.pop_front() {
             for e in &g[u] {
-                if e.cap > 1e-12 && level[e.to] < 0 {
+                if e.cap > eps && level[e.to] < 0 {
                     level[e.to] = level[u] + 1;
                     q.push_back(e.to);
                 }
@@ -654,8 +756,9 @@ pub fn dinic_max_flow_min_cut(
         g: &mut [Vec<FlowEdge>],
         level: &[i32],
         it: &mut [usize],
+        eps: f64,
     ) -> f64 {
-        if pushed <= 1e-12 || u == t {
+        if pushed <= eps || u == t {
             return pushed;
         }
         while it[u] < g[u].len() {
@@ -663,10 +766,10 @@ pub fn dinic_max_flow_min_cut(
             let to = g[u][idx].to;
             let rev = g[u][idx].rev;
             let cap = g[u][idx].cap;
-            if level[u] + 1 == level[to] && cap > 1e-12 {
-                let tr = dfs_flow(to, t, pushed.min(cap), g, level, it);
-                if tr > 1e-12 {
-                    g[u][idx].cap -= tr;
+            if level[u] + 1 == level[to] && cap > eps {
+                let tr = dfs_flow(to, t, pushed.min(cap), g, level, it, eps);
+                if tr > eps {
+                    g[u][idx].cap = (g[u][idx].cap - tr).max(0.0);
                     g[to][rev].cap += tr;
                     return tr;
                 }
@@ -679,17 +782,29 @@ pub fn dinic_max_flow_min_cut(
     let mut total_flow = 0.0;
     let mut level = vec![-1i32; n];
     let mut it = vec![0usize; n];
-    while bfs_level(&g, source, sink, &mut level) {
+    while bfs_level(&g, source, sink, &mut level, eps) {
         it.fill(0);
         loop {
-            let pushed = dfs_flow(source, sink, f64::INFINITY, &mut g, &level, &mut it);
-            if pushed <= 1e-12 {
+            let pushed = dfs_flow(source, sink, f64::INFINITY, &mut g, &level, &mut it, eps);
+            if pushed <= eps {
                 break;
             }
             total_flow += pushed;
+            if !total_flow.is_finite() {
+                return Err(AxiomError::NonFiniteDetected {
+                    index: 0,
+                    detail: "dinic_max_flow_min_cut total_flow overflow".to_string(),
+                });
+            }
         }
     }
 
+    if !total_flow.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "dinic_max_flow_min_cut total_flow overflow".to_string(),
+        });
+    }
     let s_side: Vec<bool> = level.iter().map(|&lv| lv >= 0).collect();
     Ok((total_flow, s_side))
 }
@@ -701,7 +816,13 @@ pub fn dinic_max_flow_min_cut(
 /// Exact $O(N^3)$ Hungarian (Kuhn-Munkres) minimum-cost bipartite matching on an `n x n`
 /// row-major cost matrix. Returns `(min_total_cost, col_for_row)`.
 pub fn hungarian_min_cost_assignment(n: usize, cost: &[f64]) -> AxiomResult<(f64, Vec<usize>)> {
-    if n == 0 || cost.len() != n * n {
+    let Some(nn) = n.checked_mul(n) else {
+        return Err(inv_arg("hungarian_min_cost_assignment dimension overflow"));
+    };
+    let Some(np1) = n.checked_add(1) else {
+        return Err(inv_arg("hungarian_min_cost_assignment dimension overflow"));
+    };
+    if n == 0 || cost.len() != nn {
         return Err(inv_arg(
             "hungarian_min_cost_assignment requires non-empty n x n cost matrix",
         ));
@@ -709,16 +830,16 @@ pub fn hungarian_min_cost_assignment(n: usize, cost: &[f64]) -> AxiomResult<(f64
     ensure_finite_slice(cost, "hungarian_min_cost_assignment")?;
 
     // 1-indexed potentials u[0..=n], v[0..=n], matched row p[0..=n], predecessor way[0..=n]
-    let mut u = vec![0.0; n + 1];
-    let mut v = vec![0.0; n + 1];
-    let mut p = vec![0usize; n + 1];
-    let mut way = vec![0usize; n + 1];
+    let mut u = vec![0.0; np1];
+    let mut v = vec![0.0; np1];
+    let mut p = vec![0usize; np1];
+    let mut way = vec![0usize; np1];
 
     for i in 1..=n {
         p[0] = i;
         let mut j0 = 0usize;
-        let mut minv = vec![f64::INFINITY; n + 1];
-        let mut used = vec![false; n + 1];
+        let mut minv = vec![f64::INFINITY; np1];
+        let mut used = vec![false; np1];
         loop {
             used[j0] = true;
             let i0 = p[j0];
@@ -727,6 +848,12 @@ pub fn hungarian_min_cost_assignment(n: usize, cost: &[f64]) -> AxiomResult<(f64
             for j in 1..=n {
                 if !used[j] {
                     let cur = cost[(i0 - 1) * n + (j - 1)] - u[i0] - v[j];
+                    if !cur.is_finite() {
+                        return Err(AxiomError::NonFiniteDetected {
+                            index: i - 1,
+                            detail: "hungarian_min_cost_assignment potential overflow".to_string(),
+                        });
+                    }
                     if cur < minv[j] {
                         minv[j] = cur;
                         way[j] = j0;
@@ -736,6 +863,12 @@ pub fn hungarian_min_cost_assignment(n: usize, cost: &[f64]) -> AxiomResult<(f64
                         j1 = j;
                     }
                 }
+            }
+            if !delta.is_finite() || j1 == 0 {
+                return Err(AxiomError::NonFiniteDetected {
+                    index: i - 1,
+                    detail: "hungarian_min_cost_assignment potential overflow".to_string(),
+                });
             }
             for j in 0..=n {
                 if used[j] {
@@ -771,6 +904,12 @@ pub fn hungarian_min_cost_assignment(n: usize, cost: &[f64]) -> AxiomResult<(f64
         .enumerate()
         .map(|(r, &c)| cost[r * n + c])
         .sum();
+    if !total_cost.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: 0,
+            detail: "hungarian_min_cost_assignment total_cost overflow".to_string(),
+        });
+    }
     Ok((total_cost, col_for_row))
 }
 
@@ -793,32 +932,57 @@ pub fn knapsack_01_dp(
         return Err(inv_arg("knapsack_01_dp requires non-negative values"));
     }
 
-    let stride = capacity + 1;
-    let mut dp = vec![0.0_f64; (n + 1) * stride];
+    let Some(stride) = capacity.checked_add(1) else {
+        return Err(inv_arg("knapsack_01_dp capacity overflow"));
+    };
+    let Some(total_cells) = n
+        .checked_add(1)
+        .and_then(|r| r.checked_mul(stride))
+        .filter(|&cells| cells <= MAX_DP_CELLS)
+    else {
+        return Err(inv_arg("knapsack_01_dp table size exceeds limit"));
+    };
+
+    let mut dp = vec![0.0_f64; total_cells];
+    let mut keep = vec![false; total_cells];
     for i in 1..=n {
         let wi = weights[i - 1];
         let vi = values[i - 1];
         for c in 0..=capacity {
+            let idx = i * stride + c;
             let without = dp[(i - 1) * stride + c];
-            let best = if wi <= c {
-                without.max(dp[(i - 1) * stride + (c - wi)] + vi)
+            if wi <= c {
+                let cand = dp[(i - 1) * stride + (c - wi)] + vi;
+                if cand > without {
+                    dp[idx] = cand;
+                    keep[idx] = true;
+                } else {
+                    dp[idx] = without;
+                }
             } else {
-                without
-            };
-            dp[i * stride + c] = best;
+                dp[idx] = without;
+            }
         }
+    }
+
+    let best_val = dp[n * stride + capacity];
+    if !best_val.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: n * stride + capacity,
+            detail: "knapsack_01_dp total value overflow".to_string(),
+        });
     }
 
     let mut selected = Vec::new();
     let mut c = capacity;
     for i in (1..=n).rev() {
-        if (dp[i * stride + c] - dp[(i - 1) * stride + c]).abs() > 1e-12 {
+        if keep[i * stride + c] {
             selected.push(i - 1);
             c -= weights[i - 1];
         }
     }
     selected.reverse();
-    Ok((dp[n * stride + capacity], selected))
+    Ok((best_val, selected))
 }
 
 /// Sakoe-Chiba Banded Dynamic Time Warping (DTW) Euclidean alignment distance.
@@ -830,14 +994,21 @@ pub fn dynamic_time_warping_dtw(a: &[f64], b: &[f64], window: usize) -> AxiomRes
     ensure_finite_slice(b, "dynamic_time_warping_dtw b")?;
     let n = a.len();
     let m = b.len();
+    let Some(total_cells) = n
+        .checked_add(1)
+        .and_then(|r| m.checked_add(1).and_then(|c| r.checked_mul(c)))
+        .filter(|&cells| cells <= MAX_DP_CELLS)
+    else {
+        return Err(inv_arg("dynamic_time_warping_dtw table size exceeds limit"));
+    };
     let w = window.max(n.abs_diff(m));
     let stride = m + 1;
-    let mut dp = vec![f64::INFINITY; (n + 1) * stride];
+    let mut dp = vec![f64::INFINITY; total_cells];
     dp[0] = 0.0;
 
     for i in 1..=n {
         let j_min = i.saturating_sub(w).max(1);
-        let j_max = (i + w).min(m);
+        let j_max = i.saturating_add(w).min(m);
         for j in j_min..=j_max {
             let diff = a[i - 1] - b[j - 1];
             let cost = diff * diff;
@@ -847,7 +1018,14 @@ pub fn dynamic_time_warping_dtw(a: &[f64], b: &[f64], window: usize) -> AxiomRes
             dp[i * stride + j] = cost + prev;
         }
     }
-    Ok(dp[n * stride + m].sqrt())
+    let final_cost = dp[n * stride + m];
+    if !final_cost.is_finite() {
+        return Err(AxiomError::NonFiniteDetected {
+            index: n * stride + m,
+            detail: "dynamic_time_warping_dtw cost overflow".to_string(),
+        });
+    }
+    Ok(final_cost.sqrt())
 }
 
 /// Wagner-Fischer $O(N M)$ Levenshtein byte/token edit distance using $O(M)$ rolling memory.
@@ -1083,42 +1261,64 @@ pub fn huffman_encode_decode(data: &[u8]) -> AxiomResult<HuffmanOutcome> {
 pub struct CountMinSketch {
     depth: usize,
     width: usize,
-    seeds_a: Vec<u64>,
+    seeds_a0: Vec<u64>,
+    seeds_a1: Vec<u64>,
     seeds_b: Vec<u64>,
     table: Vec<u64>,
 }
 
 impl CountMinSketch {
-    const MERSENNE_P61: u128 = (1u128 << 61) - 1;
+    const P61: u64 = (1u64 << 61) - 1;
+    const MASK60: u64 = (1u64 << 60) - 1;
+
+    fn sample_mod_p61(rng: &mut Philox4x32, non_zero: bool) -> u64 {
+        loop {
+            let r = rng.next_u32x4();
+            let cand = (((r[0] as u64) << 32) | (r[1] as u64)) & Self::P61;
+            if cand < Self::P61 && (!non_zero || cand > 0) {
+                return cand;
+            }
+        }
+    }
 
     pub fn new(depth: usize, width: usize) -> Self {
         let d = depth.max(1);
         let w = width.max(2);
+        let len = d
+            .checked_mul(w)
+            .expect("CountMinSketch depth * width overflow");
+        assert!(
+            len <= MAX_DP_CELLS,
+            "CountMinSketch table exceeds safety cap"
+        );
+
         let mut rng = Philox4x32::new(0xC0DE_5EED, 1);
-        let mut seeds_a = Vec::with_capacity(d);
+        let mut seeds_a0 = Vec::with_capacity(d);
+        let mut seeds_a1 = Vec::with_capacity(d);
         let mut seeds_b = Vec::with_capacity(d);
         for _ in 0..d {
-            let r = rng.next_u32x4();
-            let a = (((r[0] as u64) << 31) ^ (r[1] as u64)).max(1) & ((1u64 << 61) - 2);
-            let b = (((r[2] as u64) << 31) ^ (r[3] as u64)) & ((1u64 << 61) - 2);
-            seeds_a.push(a.max(1));
-            seeds_b.push(b);
+            seeds_a0.push(Self::sample_mod_p61(&mut rng, true));
+            seeds_a1.push(Self::sample_mod_p61(&mut rng, true));
+            seeds_b.push(Self::sample_mod_p61(&mut rng, false));
         }
         Self {
             depth: d,
             width: w,
-            seeds_a,
+            seeds_a0,
+            seeds_a1,
             seeds_b,
-            table: vec![0u64; d * w],
+            table: vec![0u64; len],
         }
     }
 
     fn hash_row(&self, row: usize, key: u64) -> usize {
-        let prod = (self.seeds_a[row] as u128)
-            .wrapping_mul(key as u128)
-            .wrapping_add(self.seeds_b[row] as u128);
-        let modded = (prod % Self::MERSENNE_P61) as u64;
-        (modded as usize) % self.width
+        let lo = (key & Self::MASK60) as u128;
+        let hi = (key >> 60) as u128;
+        let a0 = self.seeds_a0[row] as u128;
+        let a1 = self.seeds_a1[row] as u128;
+        let b = self.seeds_b[row] as u128;
+        let modded = ((a0 * lo + a1 * hi + b) % (Self::P61 as u128)) as usize;
+        modded % self.width
     }
 
     pub fn add(&mut self, key: u64, count: u64) {
@@ -1239,5 +1439,130 @@ mod tests {
             huff.avg_code_bits + 1e-12 >= huff.shannon_entropy_bits
                 && huff.avg_code_bits < huff.shannon_entropy_bits + 1.0
         );
+    }
+
+    #[test]
+    fn adversarial_hungarian_overflow_and_dimension_guards() {
+        assert!(hungarian_min_cost_assignment(usize::MAX, &[1.0]).is_err());
+        assert!(hungarian_min_cost_assignment(1 << 32, &[1.0]).is_err());
+
+        // Potential subtraction overflow (±1e308) must return Err instead of infinite loop
+        let extreme = [1e308, -1e308, -1e308, 1e308];
+        assert!(matches!(
+            hungarian_min_cost_assignment(2, &extreme),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
+
+        // Total cost sum overflow
+        let sum_ovf = [1e308, 1e308, 1e308, 1e308];
+        assert!(matches!(
+            hungarian_min_cost_assignment(2, &sum_ovf),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
+    }
+
+    #[test]
+    fn adversarial_tarjan_scc_deep_chain_no_stack_overflow() {
+        let n = 50_000usize;
+        let mut adj = vec![Vec::new(); n];
+        for (u, row) in adj.iter_mut().enumerate().take(n - 1) {
+            row.push(u + 1);
+        }
+        let sccs = tarjan_scc(n, &adj).unwrap();
+        assert_eq!(sccs.len(), n);
+        assert_eq!(sccs[0], vec![n - 1]);
+        assert_eq!(sccs[n - 1], vec![0]);
+    }
+
+    #[test]
+    fn adversarial_welch_dtw_knapsack_and_fft_extreme_inputs() {
+        // Welch PSD with usize::MAX hop must not overflow start + hop
+        let sig = [1.0, -1.0, 1.0, -1.0, 0.5, -0.5, 0.5, -0.5];
+        let psd = welch_psd_f64(&sig, 4, usize::MAX).unwrap();
+        assert_eq!(psd.len(), 3);
+        assert!(psd.iter().all(|v| v.is_finite()));
+        assert!(welch_psd_f64(&[1e200; 8], 4, 2).is_err());
+
+        // DTW with usize::MAX window must not wrap i + w to 0
+        let d = dynamic_time_warping_dtw(&[1.0, 2.0, 3.0], &[1.0, 2.5, 3.0], usize::MAX).unwrap();
+        assert!((d - 0.5).abs() < 1e-12);
+        assert!(dynamic_time_warping_dtw(&[1e200], &[-1e200], 1).is_err());
+
+        // Knapsack with 1e-13 values must reconstruct selected items accurately via keep table
+        let (best, sel) = knapsack_01_dp(&[1, 1, 3], &[1e-13, 2e-13, 2.5e-13], 2).unwrap();
+        assert!((best - 3e-13).abs() < 1e-25);
+        assert_eq!(sel, vec![0, 1]);
+        assert!(knapsack_01_dp(&[1], &[1.0], usize::MAX).is_err());
+        assert!(knapsack_01_dp(&[1, 1], &[1e308, 1e308], 2).is_err());
+
+        // IFFT on [(1e308, 0.0), (1e308, 0.0)] pre-scales cleanly without butterfly overflow
+        let mut buf = [(1e308, 0.0), (1e308, 0.0)];
+        fft_radix2_inplace(&mut buf, true).unwrap();
+        assert!((buf[0].0 - 1e308).abs() < 1e293 && buf[1].0.abs() < 1e293);
+        let mut fwd_ovf = [(1e308, 0.0), (1e308, 0.0)];
+        assert!(matches!(
+            fft_radix2_inplace(&mut fwd_ovf, false),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
+    }
+
+    #[test]
+    fn adversarial_bellman_ford_floyd_warshall_dijkstra_kruskal_dinic_and_cms() {
+        // Bellman-Ford: negative overflow cycle, sub-1e-12 negative self-loop, and large-offset exact zero cycle
+        let (_, neg1) =
+            bellman_ford_shortest_paths(2, &[(0, 1, -1e308), (1, 0, -1e308)], 0).unwrap();
+        assert!(neg1);
+        let (_, neg2) = bellman_ford_shortest_paths(1, &[(0, 0, -1e-13)], 0).unwrap();
+        assert!(neg2);
+        let zero_cycle = [
+            (0, 1, 1_048_576.0),
+            (1, 2, 0.2),
+            (2, 3, 0.2),
+            (3, 4, 0.2),
+            (4, 5, 0.2),
+            (5, 1, -0.8),
+        ];
+        let (_, neg_zero) = bellman_ford_shortest_paths(6, &zero_cycle, 0).unwrap();
+        assert!(!neg_zero);
+
+        // Floyd-Warshall negative cycle & dimension cap
+        assert!(floyd_warshall_apsp(1, &[(0, 0, -1e-13)]).is_err());
+        assert!(floyd_warshall_apsp(2, &[(0, 1, -1e308), (1, 0, -1e308)]).is_err());
+        assert!(floyd_warshall_apsp(100_000, &[]).is_err());
+
+        // Dijkstra & Kruskal overflow
+        let adj = vec![vec![(1, 1e308)], vec![(2, 1e308)], vec![]];
+        assert!(matches!(
+            dijkstra_shortest_path(3, &adj, 0, 2),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
+        assert!(matches!(
+            kruskal_mst(3, &[(0, 1, 1e308), (1, 2, 1e308)]),
+            Err(AxiomError::NonFiniteDetected { .. })
+        ));
+
+        // Dinic self-loops, zero-capacity, and tiny scale 1e-15
+        let (f_zero, s_zero) = dinic_max_flow_min_cut(3, &[(0, 0, 5.0), (0, 1, 0.0)], 0, 2).unwrap();
+        assert_eq!(f_zero, 0.0);
+        assert_eq!(s_zero, vec![true, false, false]);
+        let (f_tiny, _) =
+            dinic_max_flow_min_cut(2, &[(0, 0, 1e-15), (0, 1, 1e-15)], 0, 1).unwrap();
+        assert!((f_tiny - 1e-15).abs() < 1e-28);
+
+        // CountMinSketch: k and k + (2^61 - 1) must NOT collide across all rows
+        let p61 = (1u64 << 61) - 1;
+        let mut cms = CountMinSketch::new(8, 64);
+        cms.add(42, 1000);
+        cms.add(0, 777);
+        assert_eq!(cms.estimate(42), 1000);
+        assert_eq!(cms.estimate(42 + p61), 0);
+        assert_eq!(cms.estimate(p61), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "DisjointSet vertex out of bounds")]
+    fn adversarial_dsu_out_of_bounds_panics_cleanly() {
+        let mut dsu = DisjointSet::new(3);
+        let _ = dsu.find(3);
     }
 }

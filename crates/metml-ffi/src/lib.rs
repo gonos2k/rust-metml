@@ -4,7 +4,7 @@
 //! alignment, checked arithmetic bounds, `isize::MAX` slice limits, aliasing overlap, and dimension caps,
 //! catching panics across the FFI boundary and returning explicit `i32` status codes.
 
-use metml_core::repro_sum_f64;
+use metml_core::{repro_sum_f64, AxiomError};
 use metml_hal::{active_simd_isa, matmul_f32};
 use core::ffi::{c_char, CStr};
 use core::panic::AssertUnwindSafe;
@@ -61,15 +61,15 @@ fn check_out_ptr<T>(ptr: *mut T) -> Result<(), i32> {
     }
 }
 
-/// Validate non-null, proper alignment of `T`, and `len * size_of::<T>() <= isize::MAX` before
-/// forming an immutable slice across FFI.
+/// Validate non-null, proper alignment of `T` (even for `len == 0`), and `len * size_of::<T>() <= isize::MAX`
+/// before forming an immutable slice across FFI.
 #[inline]
 unsafe fn checked_slice<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T], i32> {
-    if len == 0 {
-        return Ok(&[]);
-    }
     if ptr.is_null() || !(ptr as usize).is_multiple_of(core::mem::align_of::<T>()) {
         return Err(AXIOM_ERR_INVALID_ARG);
+    }
+    if len == 0 {
+        return Ok(&[]);
     }
     let byte_len = len
         .checked_mul(core::mem::size_of::<T>())
@@ -80,15 +80,15 @@ unsafe fn checked_slice<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T], i32
     Ok(unsafe { core::slice::from_raw_parts(ptr, len) })
 }
 
-/// Validate non-null, proper alignment of `T`, and `len * size_of::<T>() <= isize::MAX` before
-/// forming a mutable slice across FFI.
+/// Validate non-null, proper alignment of `T` (even for `len == 0`), and `len * size_of::<T>() <= isize::MAX`
+/// before forming a mutable slice across FFI.
 #[inline]
 unsafe fn checked_slice_mut<'a, T>(ptr: *mut T, len: usize) -> Result<&'a mut [T], i32> {
-    if len == 0 {
-        return Ok(&mut []);
-    }
     if ptr.is_null() || !(ptr as usize).is_multiple_of(core::mem::align_of::<T>()) {
         return Err(AXIOM_ERR_INVALID_ARG);
+    }
+    if len == 0 {
+        return Ok(&mut []);
     }
     let byte_len = len
         .checked_mul(core::mem::size_of::<T>())
@@ -149,7 +149,7 @@ unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> Result<&'a str, i32> {
     Ok(s)
 }
 
-/// Return packed ABI version `(major << 16) | (minor << 8) | patch` (`0x0000_0700` for v0.7.0).
+/// Return packed ABI version `(major << 16) | (minor << 8) | patch` (`0x0000_0800` for v0.8.0).
 #[no_mangle]
 pub extern "C" fn axiom_abi_version() -> u32 {
     AXIOM_ABI_VERSION
@@ -191,7 +191,13 @@ pub unsafe extern "C" fn axiom_repro_sum_f64(
         let Ok(slice) = (unsafe { checked_slice(ptr, len) }) else {
             return AXIOM_ERR_INVALID_ARG;
         };
+        if !slice.iter().all(|v| v.is_finite()) {
+            return AXIOM_ERR_NON_FINITE;
+        }
         let sum = repro_sum_f64(slice);
+        if !sum.is_finite() {
+            return AXIOM_ERR_NON_FINITE;
+        }
         unsafe { core::ptr::write(out_sum, sum) };
         AXIOM_OK
     })
@@ -290,10 +296,11 @@ pub unsafe extern "C" fn axiom_weather_area_rmse_repro(
         };
         let grid = LatLonGrid::gaussian(n_lat, n_lon);
         match area_weighted_rmse_repro(&grid, p, t) {
-            Ok(val) => {
+            Ok(val) if val.is_finite() => {
                 unsafe { core::ptr::write(out_rmse, val) };
                 AXIOM_OK
             }
+            Ok(_) | Err(AxiomError::NonFiniteDetected { .. }) => AXIOM_ERR_NON_FINITE,
             Err(_) => AXIOM_ERR_INVALID_ARG,
         }
     })
@@ -330,10 +337,11 @@ pub unsafe extern "C" fn axiom_weather_acc_repro(
         };
         let grid = LatLonGrid::gaussian(n_lat, n_lon);
         match anomaly_correlation_acc_repro(&grid, p, t, c) {
-            Ok(val) => {
+            Ok(val) if val.is_finite() => {
                 unsafe { core::ptr::write(out_acc, val) };
                 AXIOM_OK
             }
+            Ok(_) | Err(AxiomError::NonFiniteDetected { .. }) => AXIOM_ERR_NON_FINITE,
             Err(_) => AXIOM_ERR_INVALID_ARG,
         }
     })
@@ -362,11 +370,23 @@ pub unsafe extern "C" fn axiom_weather_sht_roundtrip_err(
         let sht = SphericalHarmonics::new(grid, l_max);
         let spec = sht.forward(&field);
         let rec = sht.inverse(&spec);
+        if !field.iter().all(|v| v.is_finite()) || !rec.iter().all(|v| v.is_finite()) {
+            return AXIOM_ERR_NON_FINITE;
+        }
         let max_err = field
             .iter()
             .zip(rec.iter())
             .map(|(a, b)| (a - b).abs())
-            .fold(0.0f64, f64::max);
+            .fold(0.0f64, |acc, x| {
+                if acc.is_nan() || x.is_nan() {
+                    f64::NAN
+                } else {
+                    acc.max(x)
+                }
+            });
+        if !max_err.is_finite() {
+            return AXIOM_ERR_NON_FINITE;
+        }
         unsafe { core::ptr::write(out_max_err, max_err) };
         AXIOM_OK
     })
@@ -471,7 +491,7 @@ pub unsafe extern "C" fn axiom_weather_netcdf_read_f64(
 /// Rossby-Haurwitz waves across the FFI boundary (for C99 / Python / Fortran NWP drivers).
 ///
 /// # Safety
-/// `out_initial_rmse`, `out_final_rmse`, and `out_final_acc` must be valid aligned writable `f64` pointers.
+/// `out_initial_rmse`, `out_final_rmse`, and `out_final_acc` must be valid aligned, distinct writable `f64` pointers.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn axiom_weather_multichannel_sfno_demo(
@@ -488,6 +508,9 @@ pub unsafe extern "C" fn axiom_weather_multichannel_sfno_demo(
         if check_out_ptr(out_initial_rmse).is_err()
             || check_out_ptr(out_final_rmse).is_err()
             || check_out_ptr(out_final_acc).is_err()
+            || core::ptr::eq(out_initial_rmse, out_final_rmse)
+            || core::ptr::eq(out_initial_rmse, out_final_acc)
+            || core::ptr::eq(out_final_rmse, out_final_acc)
         {
             return AXIOM_ERR_INVALID_ARG;
         }
@@ -547,10 +570,13 @@ mod tests {
     use super::*;
     use std::ffi::CString;
 
+    const _: () = assert!((AXIOM_ABI_VERSION >> 8) >= 7);
+
     #[test]
     fn c99_ffi_symbols_work_and_guard_null_alignment_aliasing_and_overflow() {
-        assert_eq!(axiom_abi_version(), 0x0000_0700);
-        assert_eq!(axiom_abi_version(), AXIOM_ABI_VERSION);
+        let ver = axiom_abi_version();
+        assert_eq!(ver, AXIOM_ABI_VERSION);
+        assert!((ver >> 8) >= 7);
         let data = [1e16_f64, 1.0, 2.0, -1e16_f64];
         let mut out = 0.0;
         let rc = unsafe { axiom_repro_sum_f64(data.as_ptr(), data.len(), &mut out) };
@@ -594,7 +620,7 @@ mod tests {
         assert_eq!(rc_nan, AXIOM_ERR_NON_FINITE);
 
         let pid = std::process::id();
-        let nc_path = std::env::temp_dir().join(format!("axiom_ffi_v06_test_{pid}.nc"));
+        let nc_path = std::env::temp_dir().join(format!("axiom_ffi_v07_test_{pid}.nc"));
         let c_path = CString::new(nc_path.to_str().unwrap()).unwrap();
         let c_var = CString::new("z500").unwrap();
         let c_units = CString::new("m2 s-2").unwrap();
@@ -624,5 +650,84 @@ mod tests {
         let _ = std::fs::remove_file(&nc_path);
         assert_eq!(r_rc, AXIOM_OK);
         assert_eq!(loaded, field);
+    }
+
+    #[test]
+    fn adversarial_ffi_nan_null_zero_len_and_aliased_out_ptrs() {
+        let mut out = 42.0_f64;
+
+        // 1. Null & misaligned pointers MUST be rejected even when len == 0
+        assert_eq!(
+            unsafe { axiom_repro_sum_f64(core::ptr::null(), 0, &mut out) },
+            AXIOM_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            unsafe { axiom_tensor_check_finite_f32(core::ptr::null(), 0) },
+            AXIOM_ERR_INVALID_ARG
+        );
+        let raw_bytes = [0u64; 2];
+        let misaligned = unsafe { (raw_bytes.as_ptr() as *const u8).add(1) as *const f64 };
+        assert_eq!(
+            unsafe { axiom_repro_sum_f64(misaligned, 0, &mut out) },
+            AXIOM_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            unsafe { checked_slice_mut::<f64>(core::ptr::null_mut(), 0).unwrap_err() },
+            AXIOM_ERR_INVALID_ARG
+        );
+
+        // 2. Non-finite inputs return AXIOM_ERR_NON_FINITE across repro_sum, RMSE, and ACC
+        let nan_sum = [1.0_f64, f64::NAN, 3.0];
+        assert_eq!(
+            unsafe { axiom_repro_sum_f64(nan_sum.as_ptr(), nan_sum.len(), &mut out) },
+            AXIOM_ERR_NON_FINITE
+        );
+        let mut nan_pred = [288.0_f64; 32];
+        nan_pred[5] = f64::NAN;
+        let truth = [288.0_f64; 32];
+        let climo = [285.0_f64; 32];
+        assert_eq!(
+            unsafe {
+                axiom_weather_area_rmse_repro(4, 8, nan_pred.as_ptr(), truth.as_ptr(), &mut out)
+            },
+            AXIOM_ERR_NON_FINITE
+        );
+        assert_eq!(
+            unsafe {
+                axiom_weather_acc_repro(
+                    4,
+                    8,
+                    nan_pred.as_ptr(),
+                    truth.as_ptr(),
+                    climo.as_ptr(),
+                    &mut out,
+                )
+            },
+            AXIOM_ERR_NON_FINITE
+        );
+        assert_eq!(out, 42.0);
+
+        // 3. Aliased output pointers in axiom_weather_multichannel_sfno_demo must be rejected
+        let mut s1 = 0.0_f64;
+        let mut s2 = 0.0_f64;
+        let alias_ptr = &mut s1 as *mut f64;
+        assert_eq!(
+            unsafe {
+                axiom_weather_multichannel_sfno_demo(2, 4, 8, 2, 2, alias_ptr, alias_ptr, &mut s2)
+            },
+            AXIOM_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            unsafe {
+                axiom_weather_multichannel_sfno_demo(2, 4, 8, 2, 2, &mut s2, alias_ptr, alias_ptr)
+            },
+            AXIOM_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            unsafe {
+                axiom_weather_multichannel_sfno_demo(2, 4, 8, 2, 2, alias_ptr, &mut s2, alias_ptr)
+            },
+            AXIOM_ERR_INVALID_ARG
+        );
     }
 }

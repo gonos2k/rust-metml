@@ -11,6 +11,7 @@
 
 pub mod algorithms;
 pub mod dtype;
+pub mod geom_crypto;
 pub mod heuristics;
 pub mod philox;
 pub mod policy;
@@ -27,6 +28,7 @@ pub use dtype::{
     bf16_to_f32, f16_to_f32, f32_to_bf16, f32_to_f16, f32_to_fp8_e4m3, f32_to_fp8_e5m2,
     fp8_e4m3_to_f32, fp8_e5m2_to_f32, BitPackedTernary, DType, MxFp4Block, Nf4Block,
 };
+pub use geom_crypto::*;
 pub use heuristics::{
     ant_colony_tsp, astar_grid_8dir, bayesian_optimize_1d_ei, beam_search_tree,
     differential_evolution, nelder_mead_simplex, nsga2_rank_and_crowding, pso_optimize,

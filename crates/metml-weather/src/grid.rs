@@ -109,6 +109,7 @@ impl LatLonGrid {
                 actual: vec![field.len()],
             });
         }
+        ensure_finite_slice(field, "LatLonGrid::global_mean_repro field")?;
         let terms: Vec<f64> = field
             .iter()
             .zip(self.cell_weights.iter())
@@ -151,6 +152,17 @@ impl LatLonGrid {
     }
 }
 
+#[inline]
+fn ensure_finite_slice(xs: &[f64], ctx: &str) -> AxiomResult<()> {
+    if let Some((idx, _)) = xs.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+        return Err(AxiomError::NonFiniteDetected {
+            index: idx,
+            detail: ctx.to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// 0-ULP Deterministic Latitude-Area-Weighted RMSE (WMO/ECMWF standard forecast metric).
 pub fn area_weighted_rmse_repro(
     grid: &LatLonGrid,
@@ -163,6 +175,8 @@ pub fn area_weighted_rmse_repro(
             actual: vec![pred.len()],
         });
     }
+    ensure_finite_slice(pred, "area_weighted_rmse_repro pred")?;
+    ensure_finite_slice(truth, "area_weighted_rmse_repro truth")?;
     let terms: Vec<f64> = pred
         .iter()
         .zip(truth.iter().zip(grid.cell_weights.iter()))
@@ -190,6 +204,9 @@ pub fn anomaly_correlation_acc_repro(
             actual: vec![pred.len()],
         });
     }
+    ensure_finite_slice(pred, "anomaly_correlation_acc_repro pred")?;
+    ensure_finite_slice(truth, "anomaly_correlation_acc_repro truth")?;
+    ensure_finite_slice(climatology, "anomaly_correlation_acc_repro climatology")?;
     let pa: Vec<f64> = pred.iter().zip(climatology.iter()).map(|(p, c)| p - c).collect();
     let ta: Vec<f64> = truth.iter().zip(climatology.iter()).map(|(t, c)| t - c).collect();
     let mean_pa = grid.global_mean_repro(&pa)?;
@@ -315,6 +332,7 @@ impl CubedSphereGrid {
                 actual: vec![self.data.len()],
             });
         }
+        ensure_finite_slice(&self.data, "CubedSphereGrid::global_mean_repro data")?;
         let weights = self.cell_area_weights();
         let terms: Vec<f64> = self
             .data
@@ -418,5 +436,47 @@ mod tests {
         let acc = anomaly_correlation_acc_repro(&grid, &rec, &field, &climo).unwrap();
         assert!(rmse < 0.03, "cubed-sphere roundtrip rmse={rmse}");
         assert!(acc > 0.995, "cubed-sphere roundtrip acc={acc}");
+    }
+
+    #[test]
+    fn adversarial_nan_and_inf_rejected_in_verification_metrics() {
+        let grid = LatLonGrid::gaussian(4, 8);
+        let n = grid.num_cells();
+        let truth = vec![288.0; n];
+        let climo = vec![285.0; n];
+        let mut nan_pred = vec![288.0; n];
+        nan_pred[7] = f64::NAN;
+        let mut inf_truth = vec![288.0; n];
+        inf_truth[3] = f64::INFINITY;
+        let mut nan_climo = vec![285.0; n];
+        nan_climo[0] = f64::NEG_INFINITY;
+
+        assert!(matches!(
+            grid.global_mean_repro(&nan_pred),
+            Err(AxiomError::NonFiniteDetected { index: 7, .. })
+        ));
+        assert!(matches!(
+            area_weighted_rmse_repro(&grid, &nan_pred, &truth),
+            Err(AxiomError::NonFiniteDetected { index: 7, .. })
+        ));
+        assert!(matches!(
+            area_weighted_rmse_repro(&grid, &truth, &inf_truth),
+            Err(AxiomError::NonFiniteDetected { index: 3, .. })
+        ));
+        assert!(matches!(
+            anomaly_correlation_acc_repro(&grid, &nan_pred, &truth, &climo),
+            Err(AxiomError::NonFiniteDetected { index: 7, .. })
+        ));
+        assert!(matches!(
+            anomaly_correlation_acc_repro(&grid, &truth, &truth, &nan_climo),
+            Err(AxiomError::NonFiniteDetected { index: 0, .. })
+        ));
+
+        let mut cs = CubedSphereGrid::zeros(4);
+        cs.data[5] = f64::NAN;
+        assert!(matches!(
+            cs.global_mean_repro(),
+            Err(AxiomError::NonFiniteDetected { index: 5, .. })
+        ));
     }
 }

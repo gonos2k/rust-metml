@@ -15,6 +15,7 @@ pub mod assimilation;
 pub mod boundary_severe;
 pub mod climate_hydro;
 pub mod dynamics;
+pub mod earth_system;
 pub mod grid;
 pub mod heuristics_met;
 pub mod io;
@@ -22,6 +23,8 @@ pub mod physics;
 pub mod sfno;
 pub mod sht;
 pub mod thermo;
+
+pub use earth_system::*;
 
 pub use advanced_atmos::{
     arakawa_jacobian_2d_periodic, crank_nicolson_diffusion_1d, eliassen_palm_flux,

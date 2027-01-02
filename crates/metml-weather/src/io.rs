@@ -55,6 +55,11 @@ impl NetCdfDataset {
         units: &str,
         channels: &[(&str, &[f64])],
     ) -> AxiomResult<Self> {
+        if var_name.is_empty() || matches!(var_name, "lat" | "lon" | "channel") {
+            return Err(AxiomError::InvalidArgument(format!(
+                "NetCdfDataset variable name '{var_name}' is empty or collides with reserved coordinate dimension"
+            )));
+        }
         if channels.is_empty() {
             return Err(AxiomError::InvalidArgument(
                 "NetCdfDataset requires at least one channel".to_string(),
@@ -126,7 +131,17 @@ impl NetCdfDataset {
             dimensions,
             global_attrs: vec![
                 ("Conventions".to_string(), "CF-1.8".to_string()),
-                ("source".to_string(), "rust-metml (MetML v0.6)".to_string()),
+                (
+                    "source".to_string(),
+                    concat!(
+                        "rust-metml (MetML v",
+                        env!("CARGO_PKG_VERSION_MAJOR"),
+                        ".",
+                        env!("CARGO_PKG_VERSION_MINOR"),
+                        ")"
+                    )
+                    .to_string(),
+                ),
             ],
             variables,
         })
@@ -186,6 +201,31 @@ fn push_attr_list(buf: &mut Vec<u8>, attrs: &[(String, String)]) -> AxiomResult<
 
 /// Encode a `NetCdfDataset` into standard Unidata NetCDF-3 Classic (`CDF\x01`) bytes.
 pub fn encode_netcdf3_classic(ds: &NetCdfDataset) -> AxiomResult<Vec<u8>> {
+    for (i, (dname, _)) in ds.dimensions.iter().enumerate() {
+        if dname.is_empty() {
+            return Err(AxiomError::InvalidArgument(
+                "NetCDF dimension name must not be empty".to_string(),
+            ));
+        }
+        if ds.dimensions[..i].iter().any(|(prev, _)| prev == dname) {
+            return Err(AxiomError::InvalidArgument(format!(
+                "duplicate NetCDF dimension name '{dname}'"
+            )));
+        }
+    }
+    for (i, var) in ds.variables.iter().enumerate() {
+        if var.name.is_empty() {
+            return Err(AxiomError::InvalidArgument(
+                "NetCDF variable name must not be empty".to_string(),
+            ));
+        }
+        if ds.variables[..i].iter().any(|prev| prev.name == var.name) {
+            return Err(AxiomError::InvalidArgument(format!(
+                "duplicate NetCDF variable name '{}'",
+                var.name
+            )));
+        }
+    }
     let mut dim_index = Vec::with_capacity(ds.variables.len());
     for var in &ds.variables {
         let mut ids = Vec::with_capacity(var.dims.len());
@@ -1484,5 +1524,45 @@ mod tests {
         // Sec5 starts at 16 + 21 + 72 + 34 = 143; octet 20 of Sec5 is index 143 + 19 = 162
         bad_bpv[162] = 33;
         assert!(decode_grib2_message(&bad_bpv).is_err());
+    }
+
+    #[test]
+    fn adversarial_netcdf3_rejects_reserved_and_duplicate_names() {
+        let grid = LatLonGrid::gaussian(4, 8);
+        let field = vec![288.0; grid.num_cells()];
+        for reserved in ["", "lat", "lon", "channel"] {
+            assert!(
+                NetCdfDataset::from_latlon_channels(&grid, reserved, "K", &[("c0", &field)])
+                    .is_err(),
+                "reserved var_name '{reserved}' should be rejected"
+            );
+        }
+
+        let dup_dim_ds = NetCdfDataset {
+            dimensions: vec![("x".to_string(), 2), ("x".to_string(), 2)],
+            global_attrs: Vec::new(),
+            variables: Vec::new(),
+        };
+        assert!(encode_netcdf3_classic(&dup_dim_ds).is_err());
+
+        let dup_var_ds = NetCdfDataset {
+            dimensions: vec![("x".to_string(), 2)],
+            global_attrs: Vec::new(),
+            variables: vec![
+                NetCdfVariable {
+                    name: "z500".to_string(),
+                    dims: vec!["x".to_string()],
+                    units: None,
+                    data: vec![1.0, 2.0],
+                },
+                NetCdfVariable {
+                    name: "z500".to_string(),
+                    dims: vec!["x".to_string()],
+                    units: None,
+                    data: vec![3.0, 4.0],
+                },
+            ],
+        };
+        assert!(encode_netcdf3_classic(&dup_var_ds).is_err());
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency Python 3 ctypes bridge for `rust-metml` (`libmetml_ffi` v0.7)."""
+"""Zero-dependency Python 3 ctypes bridge for `rust-metml` (`libmetml_ffi` v0.8)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import platform
 import sys
 import tempfile
 
-AXIOM_ABI_VERSION = 0x0000_0700
+AXIOM_ABI_VERSION = 0x0000_0800
 METML_ABI_VERSION = AXIOM_ABI_VERSION
 
 
@@ -40,7 +40,7 @@ def _encode_c_str(name: str, val: str) -> bytes:
 
 
 class MetMlNative:
-    """Thin, zero-dependency, memory-safe Python binding to `libmetml_ffi` (v0.6 ABI)."""
+    """Thin, zero-dependency, memory-safe Python binding to `libmetml_ffi` (v0.7 ABI)."""
 
     def __init__(self, lib_path: pathlib.Path | None = None) -> None:
         path = lib_path or _default_lib_path()

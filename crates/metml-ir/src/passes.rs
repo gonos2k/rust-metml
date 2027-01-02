@@ -284,7 +284,9 @@ pub fn plan_memory_lifetimes(graph: &IrGraph) -> MemoryPlan {
         });
     }
 
-    let planned_peak_bytes = slot_sizes.iter().sum();
+    let planned_peak_bytes = slot_sizes
+        .iter()
+        .fold(0usize, |acc, &sz| acc.saturating_add(sz));
     MemoryPlan {
         lifetimes,
         slot_sizes,

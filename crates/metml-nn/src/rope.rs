@@ -48,6 +48,10 @@ impl RopeTable {
             cfg.base_theta.is_finite() && cfg.base_theta > 1.0,
             "RopeConfig::base_theta must be finite and > 1.0"
         );
+        assert!(
+            cfg.yarn_scale.is_finite() && cfg.yarn_scale > 0.0,
+            "RopeConfig::yarn_scale must be finite and > 0.0"
+        );
         let half = cfg.head_dim / 2;
         let mscale = if cfg.yarn_scale > 1.0 {
             (0.1 * cfg.yarn_scale.ln() + 1.0) as f32
@@ -205,5 +209,13 @@ mod tests {
         rope.apply_token_inplace(&mut manual[0..4], 1, 0);
         rope.apply_token_inplace(&mut manual[4..8], 1, 1);
         assert_eq!(tape_out, manual);
+    }
+
+    #[test]
+    #[should_panic(expected = "RopeConfig::yarn_scale must be finite and > 0.0")]
+    fn rope_rejects_non_finite_yarn_scale() {
+        let mut cfg = RopeConfig::standard(8);
+        cfg.yarn_scale = f64::INFINITY;
+        let _ = RopeTable::new(cfg, 4);
     }
 }
