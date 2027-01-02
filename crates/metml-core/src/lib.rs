@@ -9,12 +9,20 @@
 //! - Deterministic 0-ULP / Double-Double & Neumaier compensated numerics
 //! - Mutability & Mixed-Precision policy guards
 
+pub mod algorithms;
 pub mod dtype;
 pub mod heuristics;
 pub mod philox;
 pub mod policy;
 pub mod repro;
 
+pub use algorithms::{
+    bellman_ford_shortest_paths, dijkstra_shortest_path, dinic_max_flow_min_cut, dwt_db4_1d,
+    dwt_haar_1d, dynamic_time_warping_dtw, fft_radix2_inplace, floyd_warshall_apsp,
+    huffman_encode_decode, hungarian_min_cost_assignment, idwt_db4_1d, idwt_haar_1d, kmp_search,
+    knapsack_01_dp, kruskal_mst, levenshtein_edit_distance, reservoir_sample_vitter, tarjan_scc,
+    topological_sort_kahn, welch_psd_f64, CountMinSketch, DisjointSet, HuffmanOutcome, MstOutcome,
+};
 pub use dtype::{
     bf16_to_f32, f16_to_f32, f32_to_bf16, f32_to_f16, f32_to_fp8_e4m3, f32_to_fp8_e5m2,
     fp8_e4m3_to_f32, fp8_e5m2_to_f32, BitPackedTernary, DType, MxFp4Block, Nf4Block,

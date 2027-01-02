@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency Python 3 ctypes bridge for `rust-metml` (`libmetml_ffi` v0.6)."""
+"""Zero-dependency Python 3 ctypes bridge for `rust-metml` (`libmetml_ffi` v0.7)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ import platform
 import sys
 import tempfile
 
-AXIOM_ABI_VERSION = 0x0000_0600
+AXIOM_ABI_VERSION = 0x0000_0700
+METML_ABI_VERSION = AXIOM_ABI_VERSION
 
 
 def _default_lib_path() -> pathlib.Path:

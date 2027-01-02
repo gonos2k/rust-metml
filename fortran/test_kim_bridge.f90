@@ -1,4 +1,4 @@
-! Fortran 2008 integration test verifying KIM-style NWP interoperability with `libmetml_ffi` (v0.6).
+! Fortran 2008 integration test verifying KIM-style NWP interoperability with `libmetml_ffi` (v0.7).
 program test_kim_bridge
   use, intrinsic :: iso_c_binding
   use axiom_metml_mod
@@ -11,7 +11,7 @@ program test_kim_bridge
   character(len=128) :: nc_path
 
   ver = axiom_abi_version()
-  if (ver /= AXIOM_ABI_VERSION_0_6) error stop "Fortran ABI version mismatch"
+  if (ver /= METML_ABI_VERSION) error stop "Fortran ABI version mismatch"
 
   ill = [1.0d16, 1.0d0, 2.0d0, -1.0d16]
   rc = axiom_repro_sum_f64(ill, 4_c_size_t, sum_out)

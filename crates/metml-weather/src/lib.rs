@@ -10,6 +10,7 @@
 //! - Trainable Single- & Multi-Channel 3D Spherical Fourier Neural Operators (`SfnoForecaster`, `MultiChannelSfno`)
 //! - Zero-dependency NetCDF-3 Classic (`CDF\x01`) & WMO FM-92 GRIB2 binary codecs
 
+pub mod advanced_atmos;
 pub mod assimilation;
 pub mod boundary_severe;
 pub mod climate_hydro;
@@ -22,6 +23,17 @@ pub mod sfno;
 pub mod sht;
 pub mod thermo;
 
+pub use advanced_atmos::{
+    arakawa_jacobian_2d_periodic, crank_nicolson_diffusion_1d, eliassen_palm_flux,
+    eof_teleconnection_svd, etkf_ensemble_update, fft_poisson_1d_periodic,
+    fractions_skill_score_2d, gravity_wave_dispersion_wavenumber,
+    kohler_critical_radius_and_supersat, lorenz63_maximal_lyapunov_exponent,
+    lorenz96_4dvar_assimilate, lorenz96_rk4_step, pierson_moskowitz_wave_spectrum,
+    qg_omega_vertical_velocity_1d, rusanov_shallow_water_1d,
+    stommel_western_boundary_meridional_velocity, talagrand_rank_histogram,
+    thomas_tridiagonal_solve, two_stream_radiative_transfer, weno5_periodic_advect_rk3,
+    EofOutcome, FourDVarOutcome, Lorenz96FourDVarConfig,
+};
 pub use assimilation::{
     brier_and_skill_score_repro, contingency_verification, enkf_scalar_update,
     kalman_filter_1d_cycle, optimal_interpolation_1d, quality_control_huber, ContingencyScores,

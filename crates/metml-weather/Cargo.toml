@@ -8,6 +8,7 @@ description = "rust-metml Layer 4.8: Pure-Rust Spherical Harmonics (SHT), Cubed-
 
 [dependencies]
 metml-core = { path = "../metml-core" }
+metml-tensor = { path = "../metml-tensor" }
 
 [lints]
 workspace = true

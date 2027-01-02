@@ -1,21 +1,21 @@
 @startuml metml_layers
 !theme plain
-title rust-metml (MetML v0.6.0) — Strict 10-Crate Pure-Rust DL, Heuristics + Operational Meteorology AI Architecture
+title rust-metml (MetML v0.7.0) — Strict 10-Crate Pure-Rust All-Algorithms, DL + Earth-System AI Architecture
 
 skinparam componentStyle rectangle
 skinparam packageStyle folder
 
-package "Layer 5: Applications, 200-Problem Suite, Benchmarks & Polyglot NWP FFI" {
-  [metml-cli\n(200 Use Cases: Atmos/Weather Heuristics &\nMetaheuristics/Frontier DL P001-P200, Benchmarks)] as CLI
+package "Layer 5: Applications, 300-Problem Suite, Benchmarks & Polyglot NWP FFI" {
+  [metml-cli\n(300 Use Cases across 24 Domains: CS/Linalg/Control,\nStat-ML/RL/Frontier-DL & Atmos/Ocean P001-P300)] as CLI
   [metml-ffi\n(Isolated C99 ABI v0.6 + PanicFirewall\nfor C99 / Python ctypes / KIM Fortran 2008)] as FFI
 }
 
-package "Layer 4.8: Meteorology, Climate, Operational Heuristics & Physics AI (#![forbid(unsafe_code)])" {
-  [metml-weather\n(Thermo/PBL/Severe/Fire/Aviation, TC/Climate/Hydro,\nTC-Tracker/TREC/AnEn/A*-Routing Heuristics, OI/EnKF/Barnes,\nSHT & KIM Cubed-Sphere, 1D/3D SFNO, NetCDF-3 & GRIB2)] as MET
+package "Layer 4.8: Meteorology, Ocean/Wave, 4D-Var/ETKF & Physics AI (#![forbid(unsafe_code)])" {
+  [metml-weather\n(Thermo/PBL/Severe/TC/Climate, WENO5/Rusanov/Arakawa,\nLorenz-96 4D-Var/ETKF/Lyapunov/EOF, Ocean/Köhler/FSS,\nSHT & KIM Cubed-Sphere, 1D/3D SFNO, NetCDF-3 & GRIB2)] as MET
 }
 
-package "Layer 4: Differentiable Modeling, Frontier DL, MCTS & Local LLM (#![forbid(unsafe_code)])" {
-  [metml-nn\n(MLA, AuxFreeMoE, Mamba-2, GatedDeltaNet, DiffAttn, Titans,\nFlow, DiT, KAN, PUCT MCTS, Wanda/2:4/HAWQ, H2O KV, MoD,\nPCGrad, RRF, DPO/SimPO/GRPO, BPE, PagedKV, Muon, MetLm)] as NN
+package "Layer 4: Statistical/Bayesian ML, OT/FlashAttn/RL/XAI & Local LLM (#![forbid(unsafe_code)])" {
+  [metml-nn\n(K-Means++/Spectral/DBSCAN/GMM/HMM/SVM/KRR/GBDT/RTS/SMC/HMC,\nSinkhorn OT, FlashAttn-2, sLSTM, GAE/PPO/Q-Learn, Shapley/IG/DP-SGD,\nMLA, MoE, Mamba-2, Titans, Flow, DiT, MCTS, PagedKV, Muon, MetLm)] as NN
   [metml-autograd\n(Reverse Tape VJP, Forward Dual JVP,\nRichardson GradCheck, GradHealth)] as AD
 }
 
@@ -23,17 +23,17 @@ package "Layer 3: Unified SSA + Autotuned Tile/Swizzle Compiler (#![forbid(unsaf
   [metml-ir\n(SSA Graph, DCE/CSE/Fusion, Roofline Tile Autotuner,\nSplit-K, Peak-Liveness & O(sqrt(L)) Checkpointing,\nCodegen: CPU/CUDA/WGSL/MSL/HIP)] as IR
 }
 
-package "Layer 2: Typestate Dense/Sparse Tensor & Zero-Pickle I/O (#![forbid(unsafe_code)])" {
-  [metml-tensor\n(Tensor<Unchecked|Finite|MaskSafe|Normalized>,\nZero-Copy Strided Views,\nRadix-Sort COO/CSR,\nSafetensors v1 I/O)] as TENSOR
+package "Layer 2: Typestate Tensor, Sparse CSR, Linalg, Opt & Control (#![forbid(unsafe_code)])" {
+  [metml-tensor\n(Tensor<Unchecked|Finite|MaskSafe|Normalized>,\nRadix COO/CSR, Safetensors v1, LU/Cholesky/QR/Eigen/SVD,\nCG/PCG/GMRES/Multigrid, L-BFGS/LM/FISTA/ADMM/Simplex/DLQR)] as TENSOR
 }
 
 package "Layer 1: Multi-Hardware HAL, SIMD & AMP" {
   [metml-hal\n(AVX-512F + AVX2+FMA + Scoped Threads,\nLive PAL Bridges: Vulkan PhysicalDevice/ComputeQueues,\nCUDA/NVRTC/ROCm/TPU, Slab MemoryPool, AMP)] as HAL
 }
 
-package "Layer 0: Substrate, Metaheuristics & OS Firewall" {
+package "Layer 0: Substrate, CS/Graph/Signal Algorithms, Metaheuristics & OS Firewall" {
   [metml-pal\n(Isolated unsafe OS Firewall:\ndlopen/dlsym/dlclose, ForkEpoch,\nNUMA/HugePage, 64B AlignedBuffer, CPUID)] as PAL
-  [metml-core\n(#![forbid(unsafe_code)]:\nFP8/MXFP4/NF4/BitPacked DTypes, Philox4x32-10,\n0-ULP DoubleDouble/ReproSum, Metaheuristics:\nA*/Beam/SA/PSO/DE/CMA-ES/2-Opt/ACO/Tabu/NSGA-II/GP-EI/UCB1)] as CORE
+  [metml-core\n(#![forbid(unsafe_code)]:\nFP8/MXFP4/NF4/BitPacked DTypes, Philox4x32-10, 106-bit DoubleDouble,\nFFT/Welch/Haar/Db4, Dijkstra/Bellman-Ford/Floyd/Kruskal/Dinic/Hungarian,\nTarjan/Kahn/Knapsack/DTW/KMP/Huffman/CMS + Metaheuristics)] as CORE
 }
 
 CLI --> MET
@@ -49,6 +49,7 @@ FFI --> MET
 FFI --> HAL
 FFI --> CORE
 
+MET --> TENSOR
 MET --> CORE
 
 NN --> AD

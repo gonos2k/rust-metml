@@ -149,7 +149,7 @@ unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> Result<&'a str, i32> {
     Ok(s)
 }
 
-/// Return packed ABI version `(major << 16) | (minor << 8) | patch` (`0x0000_0600` for v0.6.0).
+/// Return packed ABI version `(major << 16) | (minor << 8) | patch` (`0x0000_0700` for v0.7.0).
 #[no_mangle]
 pub extern "C" fn axiom_abi_version() -> u32 {
     AXIOM_ABI_VERSION
@@ -549,7 +549,8 @@ mod tests {
 
     #[test]
     fn c99_ffi_symbols_work_and_guard_null_alignment_aliasing_and_overflow() {
-        assert_eq!(axiom_abi_version(), 0x0000_0600);
+        assert_eq!(axiom_abi_version(), 0x0000_0700);
+        assert_eq!(axiom_abi_version(), AXIOM_ABI_VERSION);
         let data = [1e16_f64, 1.0, 2.0, -1e16_f64];
         let mut out = 0.0;
         let rc = unsafe { axiom_repro_sum_f64(data.as_ptr(), data.len(), &mut out) };
